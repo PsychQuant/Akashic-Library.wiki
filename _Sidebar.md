@@ -6,7 +6,9 @@
 **2026-09**
 
 - [venue 終於有攣生合併的路，而擋住它的不是我第一次說的那個東西（#553）](2026-09-11-venue-twin-merge)
+- [venue 的 `authorized` 有了判定型寫入面——而它不是 append，這是端到端測出來的（#554）](2026-09-11-venue-authorize)
 - [venue／org 的建檔面終於會問「庫裡是不是已經有了」——而缺口早就發生過（#548）](2026-09-11-loose-title-key)
+- [閘只護著記錄、沒護著被併實體——而開發時撞到的正是記錄那一半（#558）](2026-09-11-doomed-venue-gate)
 - [「兩邊都還沒有記錄」的異寫看得見了，author 域的 literal 因此收斂（#547 #552）](2026-09-10-pending-mutual-and-the-author-campaign)
 - [verdict 相等的單一定義，以及它解開的四張（#470 #486 #467 #469 #483）](2026-09-09-verdict-equality)
 - [venue variant 家族：寫入面、severity、降級指示、顯示名回退（#471 #472 #473 #474 #475）](2026-09-09-venue-variant-family)
