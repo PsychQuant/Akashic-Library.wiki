@@ -7,6 +7,7 @@
 
 - [venue 終於有攣生合併的路，而擋住它的不是我第一次說的那個東西（#553）](2026-09-11-venue-twin-merge)
 - [venue 的 `authorized` 有了判定型寫入面——而它不是 append，這是端到端測出來的（#554）](2026-09-11-venue-authorize)
+- [organization 的攣生合併：裁決「暫不做」，與把那個裁決寫對（#555）](2026-09-11-org-twin-merge-ruling)
 - [venue／org 的建檔面終於會問「庫裡是不是已經有了」——而缺口早就發生過（#548）](2026-09-11-loose-title-key)
 - [閘只護著記錄、沒護著被併實體——而開發時撞到的正是記錄那一半（#558）](2026-09-11-doomed-venue-gate)
 - [「兩邊都還沒有記錄」的異寫看得見了，author 域的 literal 因此收斂（#547 #552）](2026-09-10-pending-mutual-and-the-author-campaign)
