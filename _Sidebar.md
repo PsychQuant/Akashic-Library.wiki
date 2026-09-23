@@ -5,6 +5,7 @@
 
 **2026-09**
 
+- [一筆記錄可帶多個 Zotero 來源，store format 18（#605）](2026-09-23-multi-zotero-sources)
 - [venue 終於有攣生合併的路，而擋住它的不是我第一次說的那個東西（#553）](2026-09-11-venue-twin-merge)
 - [venue 的 `authorized` 有了判定型寫入面——而它不是 append，這是端到端測出來的（#554）](2026-09-11-venue-authorize)
 - [organization 的攣生合併：裁決「暫不做」，與把那個裁決寫對（#555）](2026-09-11-org-twin-merge-ruling)
