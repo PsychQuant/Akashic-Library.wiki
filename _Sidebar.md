@@ -5,12 +5,13 @@
 
 **2026-09**
 
+- [查證 skill 的「判不出來」出口改寫、取全文 skill 審查（#612、#613、#616、#618）](2026-09-24-skill-exits-and-fulltext)
 - [一筆記錄可帶多個 Zotero 來源，store format 18（#605）](2026-09-23-multi-zotero-sources)
 - [venue 終於有攣生合併的路，而擋住它的不是我第一次說的那個東西（#553）](2026-09-11-venue-twin-merge)
 - [venue 的 `authorized` 有了判定型寫入面——而它不是 append，這是端到端測出來的（#554）](2026-09-11-venue-authorize)
 - [organization 的攣生合併：裁決「暫不做」，與把那個裁決寫對（#555）](2026-09-11-org-twin-merge-ruling)
-- [periodical 的 ISSN 覆蓋率 10%：裁決按需補，而「怎麼補」被 verify 改寫了一次（#556）](2026-09-11-issn-on-demand)
 - [venue／org 的建檔面終於會問「庫裡是不是已經有了」——而缺口早就發生過（#548）](2026-09-11-loose-title-key)
+- [periodical 的 ISSN 覆蓋率 10%：裁決按需補，而「怎麼補」被 verify 改寫了一次（#556）](2026-09-11-issn-on-demand)
 - [閘只護著記錄、沒護著被併實體——而開發時撞到的正是記錄那一半（#558）](2026-09-11-doomed-venue-gate)
 - [「兩邊都還沒有記錄」的異寫看得見了，author 域的 literal 因此收斂（#547 #552）](2026-09-10-pending-mutual-and-the-author-campaign)
 - [verdict 相等的單一定義，以及它解開的四張（#470 #486 #467 #469 #483）](2026-09-09-verdict-equality)
@@ -39,6 +40,7 @@
 - [venue `variant` 分割的 verify 修正（#422 verify R1）](2026-09-02-venue-variant-verify-fixes)
 - [venue 的 verdict 跟著 citekey 走（#460）](2026-09-01-venue-verdicts-follow-the-citekey)
 - [merge 側 verdict 收攏與排列無關（#461）](2026-09-01-collapse-is-order-insensitive)
+
 **2026-08**
 
 - [venue.paginated 的判定面：「本刊用不用頁碼」從此有格子可判、有證據可查](2026-08-30-venue-pagination-is-judged)
