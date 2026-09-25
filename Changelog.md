@@ -1,6 +1,215 @@
 # Changelog
 
-全部 75 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
+全部 78 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
+
+---
+
+# 查過未決的記錄、逐篇判定與 apply 並存（#619、#636；change `resolution-verdict-states`）
+
+> 設計、spec 與 tasks 在 `openspec/changes/resolution-verdict-states/`。
+
+## 為什麼
+
+「這個 literal 是不是這個 person／venue」這個配對問題，store 過去只寫得下「是」與「不是」。有兩種真實狀態寫不進去：
+
+1. **查過但判不出來（#619）**：#616／#618 把判不出來的出口改成「讓 literal 留著、來源只寫在報告裡」，於是「查過」與
+   「從沒查過」在 store 裡是同一個觀察（`pending`），下一輪要整套重查。
+2. **先 apply、後補逐篇判定（#636）**：同一配對已有 `--apply` 寫的 confirmed 時，`--judge` 的判定被 `appendIfAbsent`
+   當成重複丟掉——verdict 以配對去重，rule 不參與相等。
+
+使用者 2026-09-25 裁決：#619 加一種「未決」載體；#636 兩筆並存；兩者併進同一份 change。
+
+## 實作前探勘發現、已寫回 spec 的三處更正
+
+- **resolve-venues 兩面都沒有篩選式批次 apply**（CLI 的 `--apply` 收 id 清單），列表也沒有 counts。所以「篩選式 `--apply`
+  排除查過未決的候選」只作用於 resolve-people；venue 列表只揭露次數。
+- **判定層級不只一個 rule**：`attribute-org` 寫的 `author-organization-judged` 同樣是逐篇判定、同樣有 #636 的形狀。
+  `judged` 層級因此是封閉的兩個 rule，其餘一律 `nominated`。
+- 三處測試釘死舊值（verdict 欄位封閉對、`byteExactKey` 使用檔清單、`supported == 18`），列為預期變更。
+
+## 做了什麼
+
+- **verdict 欄位封閉三值**：新增 `resolution-undecided`（查過、判不出來；statement 寫查了什麼，可帶 rests-on digest）。
+  未決不是判定：不抑制提名、不構成矛盾、不被退役，配對被判定之後保留為查證歷史。
+- **相等拆成三把鍵**（`VerdictRecordKey.swift`）：配對鍵（矛盾與狀態）、記錄鍵（去重、合併收攏、D64；帶判定層級，
+  未決比整筆位元組）、`verdictEqualityKey`（同 field 同配對、不分層級：D20、D23）。約 40 個使用點逐一指派，指派表在批 B 的 commit。
+- **判定層級**：`judged`（`author-judged-per-work`、`author-organization-judged`）與 `nominated`（其餘）。
+  `--judge`／`--refute` 對「已由 apply／reject 同向判過」的配對改為寫一筆並存的逐篇判定（回應 `coexistsWith: nominated`），
+  作者位不動；在此之前一律具名略過。
+- **寫入面**：resolve-people 與 resolve-venues 的 undecided 腿（CLI `--undecided`／`--rests-on`，MCP `undecided`／`rests_on`），
+  兩面同契約。resolve-organizations 沒有（#643）。
+- **提名與計數**：列表揭露 `undecidedChecks`／「查過未決 N 次」；計數四態、頂層 `undecidedTotal`，查過未決的配對不再算進
+  pending；CLI 篩選式 `--apply` 排除它並另列（MCP 逐 id apply 照寫，同 #624）。
+- **檢視面**：`akashic person`／`akashic venue` 逐筆印未決記錄查了什麼；CLI person 渲染三值分開（先前未決會被印成 confirmed），並在逐篇判定那一行標〔逐篇判定〕——並存的兩筆 confirmed 否則長得一模一樣（真 binary 端到端時發現）。
+- **規則與 skill**：`entity-backlink-completeness` 的 #280 注記收窄成三段載體分工、第 13 條邊改為封閉三值；`mcp-cli-parity`
+  三列重新確認；`two-kinds-of-edits` 加一列；`zero-instance-guards` 第 14／28 列補記鍵；四個查證 skill 的「判不出來」出口改寫成記未決。
+
+## R1 verify（6 席，37 項：1 HIGH、10 MEDIUM）之後的修正
+
+- **judge 對仍是 literal 的作者位**（HIGH，Codex＋regression）：層級檢查只在作者位不會變時決定 no-op／略過；位置仍是 literal
+  時照常歸戶、verdict 只去重。先前已有逐篇判定時回報 `alreadyJudged` 而作者位從未歸戶。「同一句理由」改比 statement 與
+  rests-on，不比 literal 的位元組
+- **work 攣生合併後 judge 卡死**（DA，真 binary 重現）：取回原 literal 時以正規化鍵去重——只差位元組的兩個拼法是同一個配對
+- **format 18 上的既有寫入面**：apply／reject／App accept／attribute-org／org apply／reject 在 format < 19 時不造出兩層級並存
+  （`appendIfAbsent(allowCoexistence:)`），不再「entry 已寫入、person 才被擋下」；person 合併的 dry-run 跑與實跑同一道 keeper 閘
+- **計數以配對為單位、狀態推導用正規化配對**：同一筆 work 兩個作者位同一 literal 時，一筆未決不再計兩次；讀取端與寫入端同一把正規化
+- **未決腿**：寫入前逐筆驗證可寫（中途失敗不再留下沒回報的部分寫入）、重建 index 失敗時列出已落地的記錄、同一次呼叫的第二個
+  相同 id 回報為寫入而非「已在」；一次至多 200 筆、rests-on 至多 20 個、說明至多 4,096 位元組（超過整批拒絕）
+- **MCP 參數**：`undecided`／`rests_on` 給了就必須是非空字串陣列，否則整個呼叫拒絕（先前非陣列會被靜默當成沒給）
+- **檢視面有界**：未決記錄的 rests-on 只列前 5 個＋總數；判定後保留的未決記錄標「查證歷史」而不是 stale
+- **App 裁決台**（第三面）標出查過未決的次數；venue 的節點預算把 rests-on 的 digest 算進去
+- **提名理由的血統**：並存時 exact 優先、其次 judged（初稿 judged 優先，讓 exact 的配對多出一個弱血統註記）
+- 散文：format bump 的理由只有「合併」會收攏（rename 不會）、三態 → 四態、多處過時的「無處另存／verdictEqualityKey」說法
+- CLI 的計數行標籤從「三態計數」改成「四態計數」並插入「查過未決」一欄——以欄位位置解析這一行的外部腳本要跟著改
+
+## R2 verify（6 席，31 項：1 HIGH、15 MEDIUM）之後的修正
+
+- **判定理由沒寫進去要說出來**（HIGH，Codex；另有四席同形）：judge 與 attribute-org 在作者位照常歸戶、而理由存不進去時
+  （store format < 19 已有提名層判定；或該配對已有理由不同的同層級逐篇判定，含同一次呼叫的另一個作者位），回應那一列帶
+  `verdictNotRecorded` 說明原因、CLI 印「⚠ 這次的理由沒有寫入」；`personsRewritten` 只計真的有寫入的 person
+- **未決腿的「本次寫入」以被判實體區分**（Codex）：先前只比 reference 的位元組，另一個實體的既有記錄會被報成本次寫入
+- **檢視面的「查證歷史」看實際的判定**：同一個 holder 對這個正規化配對持有 confirmed／rejected 才標 history——work 消失或
+  literal 被移除只是觀測不到（仍是 stale），reject 之後 literal 還在的也是 history
+- **上限寫進規格**：200 個 id／20 個 digest／4,096 位元組進了 spec、design、兩面的描述，`zero-instance-guards` 第 30 列記量測出處
+  （live store 最長理由 687 位元組、rests-on 最多 3 個；id 數是推估）；上限只約束一次呼叫、不約束累積——person 側的預警缺口記 #645
+- `pending` 的計數也以正規化配對去重（R1 起的附帶變化，R2 補記；live store 前後相同，R2 verify DA 實測）
+- venue 預算 warning 印出 rests-on 換算後的等效筆數；venue CLI 檢視面揭露 rests-on 的總數；寫入失敗的訊息不再一律說「寫到一半」
+- 散文：「約 40 個使用點、8 個檔」改成可重跑的量法（R3 更正：變更前含註解 35 行、8 個檔，程式行 13 行、5 個檔）；`confirmedPairings` 的同級取捨說法與實作一致
+
+**記錄但不動**：檢視面仍逐筆列出全部 verdict（既有行為，未決只加有界的說明與 digest；累積另見 #645）；寫入前的閘不跑 encode
+canary（與其他寫入面同一道 `assertPersonWritable`）；format 18 上 work 合併遇到兩層級並存會被擋（設計「合併在 format 18 會被擋」的既定裁決）。
+
+## R3 verify（6 席，29 項：0 HIGH、9 MEDIUM）之後的修正
+
+- refute 在同一次呼叫裡兩個位置、同配對、理由不同時，第二筆**具名略過**（refute 不動作者位，沒有東西落地）；`verdictNotRecorded`
+  只用在作者位真的歸戶的 judge／attribute-org 列
+- attribute-org 在 format < 19 時，理由沒寫進去的原因看實際碰撞的那一筆（同層級理由不同，或提名層）
+- MCP 的 `rests_on: []` 與省略同義（零個 digest 是合法的未決記錄）
+- 檢視面的「查證歷史」一次算好已判定的配對鍵，每筆未決只查一次（先前 O(未決數 × references 數)）
+- `verdictNotRecorded` 進了 spec（Scenario）、design、`mcp-cli-parity` 的 resolve_people 列、attribute_org 的兩面描述、akashic-disambiguate skill
+
+## 升級前置（store format 19）
+
+format-18 binary 讀到 `resolution-undecided` 會整檔 quarantine，而且它的合併會把並存的兩筆判定收成一筆（rename 只折位元組相同的記錄，不受影響）。
+**CLI／MCP／App 全部升到 v19 世代之後，才手動把 `store.yaml` 改成 `format: 19`**；marker bump 之前不 push store repo。
+沒有資料要遷移（兩種新形狀在 format 18 都寫不出來）。
+
+---
+
+# 2026-09-25 — org-undecided-leg（#643）
+
+resolve-organizations 補上未決（`resolution-undecided`）的寫入面，與 resolve-people／resolve-venues（#619）同契約。
+
+## 新增
+
+- **未決腿**：CLI `resolve-organizations --undecided <id>@<orgKey>=<說明> [--rests-on …]`，MCP `akashic_resolve_organizations` 的 `undecided`／`rests_on`。單獨呼叫，不與 apply／reject 組合。三種 holder 都開：person 的 affiliation、organization 的 parents、work 的團體作者位。
+- **id 形狀**（使用者 2026-09-25 裁決）：`<列表的 id>@<orgKey>=<說明>`。列表的 id 逐字取用：`holderKey::literal`，或 work 的 `citekey[i]::literal`。
+  - org 的 id 帶 literal，而機構名稱可能含 `=`、`@`。所以解析不以第一個或最後一個 `=` 切：在每個 `@<StoreKey>=` 位置試切，前綴必須恰為這次列表的已知 id，恰一個位置成立才收，零個或多個一律整批拒絕。
+  - orgKey 必須是那一列提名的 org。
+- **歧義條目可記**：一個 literal 命中 2+ 個 org 時，可以逐個 org 記未決；MCP 的歧義條目自此帶 `id`。
+- **揭露**：
+  - MCP 候選列帶 `undecidedChecks`（整數）；歧義條目帶 `undecidedChecks`（orgKey 對應次數，只列非零）；頂層帶 `undecidedTotal`（候選配對）與 `ambiguityUndecidedTotal`（歧義條目）。
+  - CLI 列表逐列印 `id:`，查過未決的列標「查過未決 N 次」。
+- **CLI 篩選式 `--apply` 排除查過未決的候選**：另列排除清單，並指路到 MCP 的逐 id apply。全數排除時零寫入、非零結束。`--reject` 不排除。
+
+## 契約（兩面同）
+
+- 整批拒絕、零寫入：
+  - 切不出或切出多個位置；
+  - id 重複；
+  - 說明空白；
+  - org 不存在，或不屬於那一列；
+  - digest 形狀不合；
+  - store format < 19；
+  - `rests_on` 沒有伴隨 `undecided`；
+  - 超過上限：一次 200 個 id、20 個 digest、單句 4,096 位元組，或單筆 id 超過「最長列表 id ＋ 256 ＋ 4,096 位元組」；
+  - 同一個 id 同時對應 person 與 organization 兩種 holder。
+- 逐筆略過並具名：配對已判定，或 citekey 無法唯一定位（#628）。
+- 完全相同的記錄已在時回報 `alreadyRecorded`。同一次呼叫的第二個相同記錄報成本次寫入。
+- 已知 id（R2 起）：列表那次（帶否決過濾）的列全部認得；不帶否決那次只補配對已判定的列。列表上看得到的 id 一定認得；已否決的配對若仍被產出，走「已判定、逐筆略過」；離開列表而沒有人判定過的舊 id 整批拒絕。
+
+## R1 verify（6 席，38 項：0 HIGH、16 MEDIUM）之後的修正
+
+- **rowID 撞號**：person 與 organization 同 key、同 literal 時兩列的 id 相同，先前併成一列、記錄寫到先解析到的 holder 下。現在整批拒絕並具名（apply／reject 的 id 同樣相撞，目前沒有工具面分得開，出路是改名 person 的 key）
+- **已知 id 的來源**：先前只用不帶否決過濾的 resolve，parents 的循環守衛會把否決過的邊當成本輪已接受的邊，擋掉列表上看得到的列——從列表逐字複製的 id 被整批拒絕。改成兩次 resolve 的聯集
+- **解析的工作量**：先前每個 `@` 都組一次前綴，60 KB 的輸入跑 14 秒（DA 實測），而說明的 4,096 位元組上限在切完之後才檢查。現在只在前綴長度等於某個已知 id 的位置才組字串；單筆 id 超過「最長列表 id ＋ 256 ＋ 4,096 位元組」在試切之前就擋；上限與 format 在載入全庫之前擋
+- **位元組比對**：rowID 比對改成位元組層（Swift `String` 的 `==` 會把 NFC 與 NFD 當成同一列）
+- **錯誤訊息**：格式錯與「@ 之前的部分不是這次列表的 id」（那一列可能已歸戶或否決）分開說
+- **計數語意**：MCP 的 `undecidedTotal` 先前是全庫所有未決狀態的配對數，與 CLI 四態計數行、resolve-people 的同名欄位不同。改成候選配對的數目；歧義條目另給 `ambiguityUndecidedTotal`，CLI 另印一行
+- **逐筆略過的類別**：spec／design 列的「work 不存在」「位置已不是 literal」在 org 腿走不到（那種列不在 resolve 結果裡），改成寫明它們是整批拒絕
+- **CLI**：`--undecided` 不接受 `--holder`／`--org`；消毒或截斷改了 id 時該行標出它不能逐字送回
+- **已判定的判準**每個 org 只掃一次 references（同 people／venues 的 R3 修正）
+- 文件寫明兩個已知邊界：某個 literal 恰為另一個 literal 接上 `@<key>=` 時的切法；記錄是 work 層級、不帶作者位
+- CLI 沒有逐 id 的 apply，查過未決的候選在 CLI 上歸戶不了——與 #624 不完全同形，缺口記 #647
+
+## 重構
+
+- people／venues／organizations 三個未決腿共用 `checkUndecidedCall`（上限、format、rests-on）、`checkUndecidedStatement`（說明）與 `undecidedPayload`。
+- 列表回程把手 `orgRowID` 收成單一定義，由候選列、歧義條目、未決 id 共用。
+
+## 不在範圍
+
+- 沒有任何 org 命中的 literal：它不在列表上，也沒有被判的 org。
+- 撤回未決。
+- App 的 org 裁決台（目前不存在）。
+
+## R2 verify（6 席，27 項：0 HIGH、7 MEDIUM）之後的修正
+
+- **已知 id 的來源再收窄**：R1 把不帶否決那次整批併入，DA 用真 binary 重現兩個後果——一筆已否決的 person 列讓列表上唯一的 org 列被當成撞號而整批拒絕；否決另一個配對後離開列表、沒有人判定過的舊 id 仍被收下，寫出任何揭露面都看不到的記錄。現在不帶否決那次只補配對已判定的列；撞號只在兩列都在列表上時成立
+- **試切**：說明只在恰一個切法時組，第二個切法成立即停（先前每個成立的切法各複製一次尾段）
+- **單筆 id 的長度上限**：orgKey 的餘裕改用這次列表最長的 orgKey（StoreKey 沒有長度上限，先前寫死 256）
+- **回應裡的 id 不截斷到 200**：org 的 id 帶整個 literal、orgKey 在尾端，截斷會讓同一歧義條目兩個 org 的結果長得一樣
+- **CLI `--undecided` 的 help 與 MCP 描述對齊**：位元組比對、已知邊界、撞號拒絕、work 層級記錄、單筆 id 上限、不接受 `--holder`／`--org`
+- CLI `--apply` 全數排除時，排除原因含 citekey 重複的也說出來
+- MCP 列表的 note 說明歧義條目的 id 只用於 undecided
+- 累積的誠實邊界（`zero-instance-guards` 第 30 列、`UndecidedVerdicts.swift` 的註解）補上 organization 側，#645 擴及 organization
+- tasks.md 補上 R1 的更正
+- 記為已知邊界、不改：已判定而兩次 resolve 都不產出的列（已 apply、兩條互相成環且都已否決的 parents 邊）以「不是這次列表的 id」整批拒絕；CLI 列表每列多一行 id，會消耗歧義段的位元組預算
+
+---
+
+# 2026-09-25 person／organization 的 verdict 預算預警（#645）
+
+## 背景
+
+`resolution-undecided` 記錄設計上不退役（#619），未決腿的上限只擋單次呼叫、不擋累積。累積超過 decode 的讀取預算（節點 200,000 或 8 MiB）時，那筆記錄會在下一次載入時被 quarantine——從所有面消失，指向它的 key 全部懸空。寫入路徑有 2 倍寬限（`writePathMultiplier`），所以寫得進去、讀不回來；在那之前沒有任何跡象。venue 側早有預警（#499，`zero-instance-guards` 第 16 列）；person 側沒有，#643 起 organization 也收未決記錄，同樣沒有。
+
+## 變更
+
+- `StoreHealth.holderVerdictBudgetWarnings`（前綴 `holderVerdictBudgetPrefix`）：person 或 organization 持有的 resolution verdict 數達 decode 硬預算的一半時，出一則 warning 並指名那筆記錄。
+- 門檻沿用 `AliasEventBudget.venueVerdictWarningThreshold`：verdict 形狀相同、節點數相同、受同一個預算約束，另立等值常數就是同一件事的第二份描述。
+- 等效筆數（rests-on 換算）的算法抽成 `LibraryStore.verdictBudgetCount`，venue 族與新族共用。
+- 三個面各一格：
+  - CLI `validate` 的計數行；
+  - MCP `akashic_doctor` 的 `holderVerdictBudgetWarnings` 計數；
+  - App 側欄的「人物／機構 verdict 逼近預算」。
+- `zero-instance-guards` 第 31 列（含量測腳本）；第 30 列的誠實邊界與 `UndecidedVerdicts.swift` 的註解改寫。
+
+## 量測
+
+2026-09-25 live store，唯讀：
+
+| 形狀 | 筆數 | 單筆最多 verdict |
+|---|---|---|
+| person | 4,575 | 40 |
+| organization | 13 | 1 |
+
+門檻 11,111，零實例。
+
+2026-09-26 以第 31 列改寫後的腳本重跑（兩軸）：person 單筆最大等效 40 筆、內容 9,147 位元組；organization 1 筆、326 位元組；讀不到的檔 0。位元組門檻 1,048,576，同樣零實例。
+
+## 驗證
+
+- `HolderVerdictBudgetWarningTests`：門檻上下兩側、organization、rests-on 換算、`health(from:)` 的預設門檻與兩族分開、三面都接上。
+- 負控：拿掉 organization 那一段，organization 的測試變紅；還原後檔案位元組相同。
+
+## R1 verify（6 席中 3 席完成，其餘出錯；0 HIGH、1 MEDIUM）之後的修正
+
+- **位元組軸**：decode 閘有節點與位元組兩軸，初版只看節點。未決記錄的說明可寫到 4,096 位元組，約 2,000 筆就先撞上 8 MiB 讀取上限，那時節點數只到預算的一成。新增 `AliasEventBudget.verdictByteWarningThreshold`（讀取位元組預算的一半 ÷ 最壞 YAML 跳脫 4 倍＝1 MiB），兩族共用；訊息說出是哪一軸達門檻
+- 經 `health(from:)` 的正向測試（以未決記錄為 fixture），證明新族接進了 perRecord
+- 背景一節的失效描述改正：是讀取路徑 quarantine，寫入路徑有 2 倍寬限擋不住
+- `zero-instance-guards` 第 30 列記下觸發條件成立、重開後裁決不變；第 31 列的量測腳本改成鏡射工具的兩軸定義
+- `AliasEventBudget.venueVerdictWarningThreshold` 的 doc 寫明兩族共用；`entity-backlink-completeness` 第 13 條補上 person／organization 那一族
 
 ---
 
