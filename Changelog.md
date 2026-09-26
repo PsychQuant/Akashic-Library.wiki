@@ -34,6 +34,18 @@
   - 越南文那條第一版寫「Tạp chí」，但它夾著 ASCII 字母，舊區間也判得對，斷言驗不到東西；改成只含擴展區字母的「ỆỰ」。
 - **沒改的**：`LooseNameKey` 有自己的一份 `isLatinLetter`（提名用的寬鬆鍵），不在本張範圍。它是否該共用同一個判準，要看提名的 recall 會不會因此改變，另案評估。
 
+## R1 verify 之後
+
+- **分類先做 NFC**：KELVIN SIGN（U+212A）與 ANGSTROM SIGN（U+212B）canonical 分別等於 `K` 與 `Å`，但名稱不以 LATIN 開頭，原本仍歸 `.other`。「每書寫系統至多一個」因此仍能被 canonical 相等的變體繞過。先做 NFC 之後，canonical 相等的字串分類必然相同，這一整類逃逸在結構上關掉，而不只是關掉一個見證。相容等價（NFKC）不在這個保證裡。
+- `isLatinLetter` 的 doc：第一行原本還在描述舊區間；「名稱前綴是完整的等價物」是過度宣稱，改成「近似」，並列出已知漏網（沒有 canonical 分解的非 LATIN 名稱拉丁字母，名冊零實例）。
+- 改了名的那支測試，doc 仍在論證已經關掉的逃逸；同檔另有兩處引用舊測試名，其中一處把舊測試當成「不動點 ⇒ 書寫系統不變」的反例。三處都改寫：保留歷史，現況照實說——NFC 之後那個蘊含成立。
+- 測試 `testWritingSystemIsInvariantUnderCanonicalEquivalence`。第一版 fixture 寫 `"\u{212A}elley"`，夾著 ASCII、沒有 NFC 也判得對，負控只紅了 2 條；改成單獨字元後，負控（拿掉 NFC）4 條全紅。這個錯誤在同一張 issue 犯了兩次（越南文那條也是），已記進工作記憶。
+- 另外記錄：全形與擴展拉丁的名字，現在會在 `--authorize` 時替換同書寫系統的 ASCII authorized，而不是並列（security 席）。這是「每書寫系統至多一個」的原意，不是回歸。
+
+## R2 之後補的量測
+
+R1 加的「先做 NFC」沒有量過就 commit 了。補量：live store 5,189 個 authorized 名字全部已是 NFC，加上 NFC 後分類改變 0 個。
+
 ---
 
 # 2026-09-27 `researcher_timeline` 加 `affiliation_kind`（#651）
@@ -48,6 +60,11 @@
 - 端到端：在沙箱 store（`AKASHIC_HOME` 指向暫存目錄）跑真的 `export-tables`：
   - CSV 表頭與 DDL 的欄位順序逐欄一致；
   - 用 Python 的 duckdb 執行產出的 `load.sql`，`affiliation_kind = 'literal'` 查得到那一列。
+
+## R1 verify 之後
+
+- `RelationalExport` 型別 doc 裡的欄位清單停在很早的版本（沒有 `note`、`organization_id`，欄名也不對），改成現況並指向 `columns` 與 DDL。
+- 同形的姊妹格：`researcher.affiliation_current`（現況便利欄位）同樣分不開 key 與 literal，也沒有機構 id。開 #656 追蹤。
 
 ---
 
@@ -64,6 +81,18 @@
 - **改之前量過**：live store 202,139 個字串值，會讓 key 改變的形狀（NFKC、刪 Cf 之後，Zs 類空白緊接組合符號）0 個。提名鍵、`verdictEqualityKey`、#486／D23 一族的去重鍵，在 live store 上都不變。
 - `zero-instance-guards` 第 27 列的 Python 鏡射原本照 Swift 的舊行為鏡射，現在同批改掉；兩個固定案例改成新行為，另一個固定案例的註解一併更新。鏡射的 assert 全部通過。
 - 測試：`NameNormalizationTests.testWhitespaceCollapseKeepsCombiningMarksAfterAnySpace`，涵蓋 U+0020、NBSP、TAB 三種空白後的組合符號，以及「孤立的組合符號是內容」。實作前 4 條紅（TAB 那條本來就對）。相關 632 支測試全綠。
+
+## R1 verify 之後
+
+- `LooseNameKey` 對 `matchingKey` 的輸出又在 grapheme cluster 上切一次。`" \u{301}"` 是同一個 cluster，上游剛修掉的損失在提名鍵裡重演（logic 席）。它的 `cleanTokens` 改成在 scalar 上切。測試：`LooseNameKeyTests.testReorderKeyKeepsACombiningMarkAfterASpace`，實作前紅。live store 同一個量測（0 個字串值有這個形狀），提名鍵不變。
+- 第 27 列散文裡一句「Swift `Character.isWhitespace`」改成現況（scalar 上的 `properties.isWhitespace`，集合相同）。
+
+## R2 verify 之後
+
+- 同一種 Character 重切還在 `LooseTitleKey`（venue／org 的提名鍵）與 `PersonBootstrap` 的 `swappedOrder`／`suggestedKey`。`identity` 取兩個候選的 min，丟掉組合符號的那一支可能勝出（requirements 席）。
+- 修法不是再修三處，是**抽成單一定義**：`NameNormalization.whitespaceTokens`（以 White_Space scalar 切、不回空 token）。`matchingKey` 自己、`LooseNameKey`、`LooseTitleKey`、`PersonBootstrap` 都呼叫它。四處各寫一份切法，正是 R1、R2 兩輪一再找到新一處的原因。
+- 測試：`LooseNameKeyTests.testSiblingKeysKeepACombiningMarkAfterASpace`、`PersonBootstrapTests.testSwappedOrderKeepsACombiningMarkAfterASpace`，在修正前的程式上紅。
+- 量測沿用本 changelog 開頭那一個：live store 沒有「空白後緊接組合符號」的字串，四個鍵在 live store 上都不變。
 
 ---
 
@@ -106,6 +135,29 @@
   - `--apply` 時 payload 的 `provenanceWritten` 與 store 裡真的有的 reference 相符；
   - 只有 digest 時印具名理由。
 - 誠實邊界：`provenanceNotWritten` 那一格沒有專屬測試，要造出單筆寫入失敗需要注入 I/O 錯誤。
+
+## R1 verify 之後（6 席，2 HIGH、5 MEDIUM）
+
+- **兩個 HIGH 同一件事：MCP 面沒修到。**
+  - `akashic_enrich` 的 proposals item schema 宣告 `additionalProperties: false`，卻只列 `sourceDigest`。照 schema 呼叫的 client 送不出 `sourceURL`／`sourceRetrieved`，三個 provenance 鍵在 MCP 面上實際出不來（DA 用 stdio 實測：違反 schema 送過去，server 其實收）。
+  - tool 描述還寫著「sourceDigest 只回顯進報告、不進 store」，正是 #542 從 CLI 拿掉的那句舊話。
+  - #542 抱怨的是「兩面都缺同一個欄位」，只修 CLI 那面等於只修一半。
+  - 修法：schema 列齊五個來源欄位；描述改寫三欄規則並說出三個 provenance 鍵；CLI `--from` 的 help、解析器錯誤訊息的「可用的頂層鍵」、README 那一句同批改。`mcp-cli-parity` 的 `akashic_enrich` 列補上重新確認，並寫明「兩面同一個解析器」這句只對解析器成立、對 schema 不成立。
+- **fallback 那一行說錯話**（logic、regression、DA）：只補 `date`／`authors` 時，那一行印「沒有補任何值」，上一行卻正列著 `+ date = 2020`。改成依 `additions` 分支：真的沒補才這樣說；補了 date／authors 就說它們不寫 reference。底層缺口（它們不產生 retrieval reference）早於本次改動，開 #655 追蹤。
+- 測試：
+  - `StdioE2ETests.testEnrichSchemaListsEverySourceField`（真 binary 的 `tools/list`）：schema 有五個來源欄位、描述不含舊句、說出 `provenanceWritten`。負控：Server.swift 換回 R1 前，6 個斷言失敗。
+  - `EnrichCLITests.testSourceLineAgreesWithPayload` 補兩處：成功寫入時正面斷言「→ 已寫入 1 筆 reference（fields.abstract）」（R1 前只驗了 dry-run 那一行）；只補 date 時不得說「沒有補任何值」。
+
+## R2 verify 之後（6 席，0 HIGH、6 MEDIUM；依停損不開 R3）
+
+R1 把來源欄位寫進 MCP schema，等於正式邀請呼叫端送它們；核心對它們的驗證一直沒跟上 #517。R2 的 MEDIUM 全在這裡：
+
+- **`sourceStatus` 不再預設 200**（DA 實測）：`file:///scan.pdf` 這類離線來源省略 status，store 曾被寫進一個沒人觀察過的 `status: 200`。status 本來就是 store 格式裡 retrieval 的必要欄位，現在它是四個必要來源欄位之一。缺了就不寫 reference，理由具名。
+- **任何來源欄位給了卻不齊，都說出缺哪些**：先前只有「有 digest」那一種會說；只給 URL 與取得日期的提案兩面都一聲不吭。CLI 那一行也不再以「有 digest」為前提。
+- **三個來源字串納入 #519 的上限**：`sourceURL`／`sourceRetrieved`／`sourceMediaType` 自 #517 起寫進 store，每個補進去的欄位各帶一份，而上限一直沒涵蓋它們（DA 實測：3.5 MB 的 URL 落盤成 7 MB 的記錄檔，`validate` 全綠）。
+- **digest 不合法整批拒絕**：先前 dry-run 說「會寫」，apply 時才以 writeFailed 失敗，而且同一筆的合法欄位也一起沒寫。規則與 store 同一條（`ProvenanceReference.isValidDigest`）；`retrieved` 的格式 store 不驗，這裡也不另立規則，schema 描述不再承諾「ISO 8601 前綴」。
+- 文字：描述裡的「來源四欄」與實際列出的欄位對不上，改成「四個必要欄位＋一個選填」；「三個鍵擇一」改成「至多一個」（只補 date 時一個都沒有）；`mcp-cli-parity` 那一列與核心型別 doc 裡「sourceDigest 不進 store」的舊句改成現況；解析器收蛇形鍵是給 CLI 提案檔用的，MCP schema 只列駝峰形，doc 寫明。
+- 測試（`EnrichmentProvenanceTests`）：`testMissingStatusWritesNoReferenceAndSaysWhy`、`testSourceFieldsWithoutDigestAreReportedToo`、`testSourceStringsAreLengthCapped`、`testMalformedDigestIsRefusedAtPlanTime`，在修正前的程式上全部紅。既有「完整來源」的 fixture 補上 `sourceStatus`。
 
 ---
 
