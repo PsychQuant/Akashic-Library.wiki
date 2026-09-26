@@ -7,7 +7,7 @@
 
 - [查過未決的記錄、逐篇判定與 apply 並存（#619、#636；change `resolution-verdict-states`）](2026-09-25-resolution-verdict-states)
 - [2026-09-25 — org-undecided-leg（#643）](2026-09-25-org-undecided-leg)
-- [2026-09-25 person／organization 的 verdict 預算預警（#645）](2026-09-25-holder-verdict-budget)
+- [2026-09-25 person／organization 的記錄檔預算預警（#645）](2026-09-25-holder-verdict-budget)
 - [查證 skill 的「判不出來」出口改寫、取全文 skill 審查（#612、#613、#616、#618）](2026-09-24-skill-exits-and-fulltext)
 - [一筆記錄可帶多個 Zotero 來源，store format 18（#605）](2026-09-23-multi-zotero-sources)
 - [venue 終於有攣生合併的路，而擋住它的不是我第一次說的那個東西（#553）](2026-09-11-venue-twin-merge)
