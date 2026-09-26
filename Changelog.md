@@ -1,6 +1,395 @@
 # Changelog
 
-全部 78 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
+全部 92 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
+
+---
+
+# 2026-09-27 `zero-instance-guards` 第 21 列重量（#571）
+
+第 21 列的理由欄與量測段寫著「受保護 58｜顯式字面 21｜glob／衍生 37」。#554 R9 verify 重跑時得到 59｜2｜57，當時的判斷是 `TriggerCoverage.swift` 的路徑字面寫法變了。
+
+實際原因是**清單換了家**：#522 把受保護清單的單一來源搬進 `ProtectedInventory.swift`（檔頭記著理由：持有清單的檔會被 `READS` 誤判為讀了清單上每一個檔），而量測腳本還在 `TriggerCoverage.swift` 裡找字面，所以只找到 2 個。
+
+- 腳本改指 `ProtectedInventory.swift`。重量（2026-09-27）：受保護 70｜顯式字面 22｜glob／衍生 48；`akashic-guards protected-ratchet` 相符 70 條。
+- 理由欄的比例改成 48/70，顯式條目 22/22 由 `missing` 逐條具名（結構上恆為全部）。立案時的 58／37／21 與 19/19 留在同一句裡，這份規則檔的紀律是保留全部量測，不只留最新一欄。
+- 裁決不變：這一列要說的是「glob 成員對 `missing` 結構上沉默」，比例從 37/58 變成 48/70，只讓這件事更明顯。
+- `measured-numbers-audit`、`zero-instance-rows-audit` 通過。
+
+---
+
+# 2026-09-27 `WritingSystem` 以 Unicode 名稱判定拉丁字母（#568）
+
+`WritingSystem.isLatinLetter` 原本用 code-point 區間（A–Z、a–z、U+00C0–024F），兩個方向都錯：
+- **區間內的符號**：×（U+00D7）與 ÷（U+00F7）被歸 `.latn`。#554 R3 verify 實測 `--authorize "×"` 會把既有的 PSYCHOMETRIKA 換下來。寫入面在 R4 擋住了，分類器本身沒改。
+- **區間外的字母**：全形拉丁（U+FF21–FF5A）、越南文（U+1E00–1EFF）、Latin Extended-C／D／E 被歸 `.other`。結果同一個拉丁刊名能以兩個「書寫系統」並列為 authorized。
+
+同一個陷阱本 repo 在 `zero-instance-guards` 第 12 列的量測腳本裡記過，那邊早就改用名稱判定。
+
+- 判準：**是字母（L 類），且 Unicode 名稱以 `LATIN ` 或 `FULLWIDTH LATIN ` 開頭**。
+  - issue 寫的是「名稱以 LATIN 開頭」，但全形字母的名稱是 `FULLWIDTH LATIN CAPITAL LETTER …`，只認 `LATIN` 會把 issue 自己點名要收的全形排除。所以認兩個前綴，第 12 列的腳本同輪改成一樣。
+  - ASCII 走快路徑，因為名冊幾乎全是 ASCII，而 `properties.name` 要建字串。
+- **改之前先量**（issue 的要求）：live store 全部 person／venue 的 authorized 共 5,189 個名字，新舊分類翻轉 0 個；改後「同書寫系統兩個以上」的記錄 0 筆（改前也是 0）。live store 沒有全形名字，加上全形前綴不改變這個結果。
+- `NameNormalizationTests` 原本有一支測試記錄「NFKC 合成讓分類分家、兩條不變式同時靜默」的逃逸（`d` + U+0307 → U+1E0B）。U+1E0B 現在歸拉丁，逃逸關掉了。那支測試改成斷言不變式 2 抓得到，並改名。它原本的訊息要求屆時更新 `Person.authorized` 的 doc；那段 doc 沒有點名這個逃逸（只說「攔得下多數，但不是全部」），仍然成立。
+- 測試：`AuthorizedNameTests.testLatinIsDecidedByLetterAndNameNotCodePointRange`，涵蓋 ×、÷、全形、越南文、Latin Extended-D、希臘文，以及 Latin-1 的真字母。實作前五條全紅。
+  - 越南文那條第一版寫「Tạp chí」，但它夾著 ASCII 字母，舊區間也判得對，斷言驗不到東西；改成只含擴展區字母的「ỆỰ」。
+- **沒改的**：`LooseNameKey` 有自己的一份 `isLatinLetter`（提名用的寬鬆鍵），不在本張範圍。它是否該共用同一個判準，要看提名的 recall 會不會因此改變，另案評估。
+
+---
+
+# 2026-09-27 `researcher_timeline` 加 `affiliation_kind`（#651）
+
+`export-tables` 的 `researcher_timeline.organization_id` 用 NULL 表示「未歸戶」。但隸屬是 `.key(k)` 而 k 懸空時，那一列同樣是 `organization_id` NULL、`value` = k。字面「iss」與懸空的 key「iss」在這張表裡完全分不開。#596 在 `publication_author` 修過同一個形狀（`author_kind`），同一個論證在這裡也成立。
+
+- 在最後加一欄 `affiliation_kind`（`load.sql` 依位置灌表，所以加在最後）：
+  - 只有 `dimension = 'affiliation'` 的列有值：`organization`（含懸空的 key）或 `literal`（未歸戶）；
+  - 其他維度是 NULL，那一欄對它們不適用。
+- 「還沒歸戶的隸屬」是 `WHERE affiliation_kind = 'literal'`，不是 `organization_id IS NULL`。DDL 的註解寫明這一點，原本「這張表分不開兩者（缺口 #651）」那句拿掉。
+- 測試：`OrganizationTests.testAffiliationKindSeparatesLiteralFromDanglingKey`，涵蓋已歸戶、字面「iss」、懸空的 key「iss」（value 相同也分得開），以及非隸屬維度是 NULL。實作前 5 個斷言失敗。
+- 端到端：在沙箱 store（`AKASHIC_HOME` 指向暫存目錄）跑真的 `export-tables`：
+  - CSV 表頭與 DDL 的欄位順序逐欄一致；
+  - 用 Python 的 duckdb 執行產出的 `load.sql`，`affiliation_kind = 'literal'` 查得到那一列。
+
+---
+
+# 2026-09-27 `matchingKey` 在 scalar 上收斂空白（#574）
+
+`NameNormalization.matchingKey` 原本用 `split(whereSeparator: \.isWhitespace)` 在 grapheme cluster 上切空白。
+- U+0020 與其他 Zs 類空白後面的組合符號，依 GB9 併進同一個 cluster，整個被當成空白丟掉：`"A \u{301}B"` → `"a b"`。
+- TAB、LF 之類的 Control 類空白依 GB4 斷開，組合符號保留。
+
+所以同一個組合符號保不保得住，取決於前面是哪一種空白。`NameIdentity.canonical` 自 #554 R6 起就在 scalar 上切，兩者都自稱「只收斂空白」，行為卻不同。
+
+- 改成與 `canonical` 同一種切法：逐 scalar 走，只丟 White_Space scalar，其他 scalar 一個都不刪。前後空白一樣去掉，連續空白一樣收成一個。
+- 連字號家族那一半（連字號後接組合符號或 ZWJ 時整個 cluster 不取代）不在本張範圍，照舊。
+- **改之前量過**：live store 202,139 個字串值，會讓 key 改變的形狀（NFKC、刪 Cf 之後，Zs 類空白緊接組合符號）0 個。提名鍵、`verdictEqualityKey`、#486／D23 一族的去重鍵，在 live store 上都不變。
+- `zero-instance-guards` 第 27 列的 Python 鏡射原本照 Swift 的舊行為鏡射，現在同批改掉；兩個固定案例改成新行為，另一個固定案例的註解一併更新。鏡射的 assert 全部通過。
+- 測試：`NameNormalizationTests.testWhitespaceCollapseKeepsCombiningMarksAfterAnySpace`，涵蓋 U+0020、NBSP、TAB 三種空白後的組合符號，以及「孤立的組合符號是內容」。實作前 4 條紅（TAB 那條本來就對）。相關 632 支測試全綠。
+
+---
+
+# 2026-09-27 `rewritingProvenance` 的 venue 路徑有了行為測試（#590）
+
+`IdentifierMigration.rewritingProvenance` 有兩個呼叫端：
+- entry 那條結構上到不了，由 `testAResidueValuedReferenceCannotBeWrittenAtAll` 釘住；
+- venue 那條可達、零實例，但沒有任何行為測試。`Tests/` 裡提到它的地方全是 doc 與斷言訊息。
+
+`zero-instance-guards` 第 8 列的紀律是「釘住為什麼是零」，這一格的另一半（可達路徑的涵蓋）先前沒有釘。
+
+- 新測試 `IdentifierMigrationRunTests.testVenueReferenceToAResidueTokenIsRewrittenToTheNormalizedForm`。
+  - 造出三個前提：work 殘留裡有未正規化的 ISSN token `00333123`、venue 邊已歸戶、venue 持有 value 等於那個 token 的 reference。
+  - 跑 `migrate-identifiers --apply`，斷言 reference 的 value 同一次改寫成 `0033-3123`、號落在 venue 上、work 殘留已移除、改寫進了報告。
+- **裁決寫在測試名裡**：改寫成正規形（issue 要求兩者擇一）。這就是現行實作的行為；測試把它從「doc 說它會這樣」變成「測試證明它這樣」。不改寫的話，reference 會指向一個 store 裡已經不存在的字面，`validate` 照樣過（它比 normalized），但讀的人對不上。
+- 負控：venue 那個呼叫改傳空的改寫清單，2 個斷言失敗。
+- `testAResidueValuedReferenceCannotBeWrittenAtAll` 的 doc 裡「venue 那條零行為測試——記 #590」同步改寫。
+
+---
+
+# 2026-09-27 enrich 的來源行不再把計畫說成已發生（#542）
+
+#542 的前兩項已在 2026-09-09 的 `8d965fc1`（PR #545）落地：payload 帶 `provenanceWritten`／`provenanceSkipped`，CLI 由 payload 現算那一行。但 issue 上沒有留下紀錄，第三項（釘住「CLI 那一行不得與 payload 矛盾」的測試）也沒有做。
+
+補那支測試時，它第一次跑就抓到同一個病的反方向：
+- **dry-run** 什麼都沒寫，payload 卻照樣帶 `provenanceWritten`（那是計畫值），CLI 因此印「已寫入 1 筆 reference」；
+- `--apply` 而那一筆寫入失敗時，同樣會宣稱寫了。
+
+#542 修的是「寫了卻說沒寫」，這裡是「沒寫卻說寫了」。
+
+- payload 的鍵名本身說出事實，三種狀態三個鍵：
+  - `provenancePlanned`：dry-run，`--apply` 時會寫；
+  - `provenanceWritten`：`--apply` 且那一筆真的寫入；
+  - `provenanceNotWritten`：`--apply` 但那一筆寫入失敗。
+
+  消費端不必自己拿 `dryRun` 與 `writeFailed` 交叉推論。MCP 面同一個 payload，兩面同源。
+- CLI 各印一種句子。原本「寫入與否於 --apply 時回報」那個分支已經到不了，改成「沒有補任何值，所以沒有 reference」。這是真的會發生的第四種情況：有 digest 但這筆沒有要補的欄位。
+- 測試：`EnrichCLITests.testSourceLineAgreesWithPayload`（真 binary），涵蓋以下情形：
+  - dry-run 的 CLI 行不得出現「已寫入」，payload 不帶 `provenanceWritten`、帶 `provenancePlanned`；
+  - `--apply` 時 payload 的 `provenanceWritten` 與 store 裡真的有的 reference 相符；
+  - 只有 digest 時印具名理由。
+- 誠實邊界：`provenanceNotWritten` 那一格沒有專屬測試，要造出單筆寫入失敗需要注入 I/O 錯誤。
+
+---
+
+# 2026-09-26 store-source 拒收 0 byte 的內容（#546）
+
+`store-source` 原本對 0 byte 的檔照收不誤，鑄出空字串的 SHA-256（`sha256:e3b0c442…`）。這個 digest 是常數，任何空輸入都得到它，因此：
+- 兩次不同的失敗抓取會折成同一筆存檔，而內容定址的去重讓它看起來只是「已經存過了」；
+- 拿它當 `sourceDigest` 的 retrieval reference 會指向一份空的「證據」，store 卻把它和真的存檔一視同仁。
+
+實例（2026-09-09）：`open(path,'wb').write(fetch(url))` 先截斷再抓取，HTTP 429 時留下空檔，下一輪以為抓過了。
+
+- `SourceStore.storeSource` 在任何磁碟寫入之前擋下空內容：整個拒絕、零寫入，錯誤說出「0 byte」並提示重新取得。與 #519 的上界同型。
+- 閘放在 store 層，所以 CLI `store-source`、MCP `akashic_store_source` 與日後的呼叫端都經過它。
+- 範圍只到入口。live store 既有的 1 個空 blob 與它的索引列沒有任何記錄引用，要清掉它需要一個「移除一筆存檔」的面，而那個面還不存在（與 #544 同族）。
+- 測試：`SourceStoreTests.testStoreSourceRefusesEmptyContent`，驗證會拋錯、不留 blob、不留 index 條目，而 1 byte 照收。實作前先跑過，三個斷言都失敗。
+
+## R1 verify 之後
+
+- 錯誤訊息點名是哪個檔（三席）：批次存檔時只說「0 byte」查不下去。服務層在呼叫 store 之前先檢查並點名路徑；真正的閘仍在 `SourceStore.storeSource`，所有呼叫端都經過它。
+- changelog 列出的第二個危害（retrieval reference 指向空 digest）入口閘沒有涵蓋：`enrich` 的 `sourceDigest` 仍收 `sha256:e3b0…`。live store 0 筆，記在 #654。
+
+---
+
+# 2026-09-26 MCP 的畸形清單／物件參數整個呼叫拒絕（#561）
+
+`Server.swift` 的 `argList` 遇到非陣列就回 `[]`，遇到陣列裡的非字串元素則用 `compactMap` 丟掉。實例：
+- `akashic_update_venue` 的 `authorize: "Psychometrika"`（少一層括號）變成 `[]`，結果零寫入，卻回報成功，三個結果桶全空；
+- `["名A", 42]` 變成 `["名A"]`，繞過了「同一書寫系統送兩個名字就整批拒絕」那道閘；
+- `akashic_add_venue` 的 `issn: "0003-1305"` 建出一筆沒有 ISSN 的 venue，沒有任何錯誤。
+
+- `argList` 本身改成嚴格版：鍵不在時仍回 `[]`；鍵在但不是字串陣列，或陣列裡有非字串元素，就整個呼叫拒絕、零寫入。空陣列仍然合法，對這些參數來說「送了零個」與「沒送」同義。issue 點名四個參數，這裡是 34 個呼叫端一次改，因為病在函式本身，不在那四個參數。立場與同檔 `argFlag` 對畸形 boolean 的處理一致。
+- `argDict` 同形：`create_entry` 的 `fields: {"volume": 12}` 先前被 `compactMapValues` 靜默丟掉那個欄位，這是 `lossless-intake` 說的「靜默是最糟的形式」。現在非物件或任何非字串值都拒絕，訊息點名是哪些鍵，並提示「數字請寫成字串」。
+- 測試：真 binary `StdioE2ETests.testMalformedListAndDictArgumentsAreRefused`，涵蓋裸字串、陣列混數字、`add_venue` 的裸字串 issn（並確認沒有建出記錄）、`fields` 的數字值。負控：把 `argList` 還原成寬鬆版，4 個斷言失敗。
+
+## R1 verify 之後（6 席，0 HIGH、11 MEDIUM）
+
+R1 的四席都指出同一件事：病不只在 `argList`。同檔還有別的讀取器繞過它、把畸形值折成預設值。最尖的一例是：`update_person`、`enrich_from_zotero`、`import_wos` 的 `dry_run: "true"`（字串）會被折成 false，呼叫端要的乾跑變成真的寫入。這正是 `argFlag` 的註解本來就點名的失敗。
+
+- **本檔所有具型別的讀取器改成同一條規則**：鍵不在＝沒給；給了而型別不對，整個呼叫拒絕、零寫入，**JSON null 也算型別不對**。
+  - `arg()`（字串）與 `argInt()`（整數）改成拋錯版。先前 `import_zotero` 的 `library_id: "5"` 會靜默落回預設的 Zotero 庫，把另一個庫匯進來。
+  - `dry_run`、`csv`、`clear`、`clear_paginated` 的手寫讀取改走 `argFlag`。
+  - `enrich_from_zotero` 的 `citekeys` 原本是手寫的寬鬆讀取器，改走 `argList`。
+  - null 歸「型別不對」而不是「沒給」，理由與 `argFlag` 既有的立場相同：null 若被當成沒給、折成預設 false，乾跑就變成寫入。代價是用 null 表示「省略」的 client 會被拒；錯誤訊息點名是哪個鍵，拿掉它即可。
+- `argDict` 的拒絕訊息補上總數（「共 N 個鍵不是字串」），仍只列前 10 個。
+- 描述舊 null 行為的註解與四則「空陣列或 null」的錯誤訊息同步改寫。
+- 上一節說 `argList` 的「送了零個」與「沒送」同義，這句太概括：對用 `argList` 讀的參數兩者結果相同；需要分辨的參數用 `argStrictList`，或在呼叫端先看鍵在不在。
+- 呼叫點數：上一節寫 34，實際是 35（R1 verify INFO）。
+- 已知邊界：MCP SDK 把形如 `data:…;base64,…` 的字串解成 `.data` 而不是 `.string`，這類值現在以「必須是字串」被拒。名字、citekey、路徑不會是這個形狀。
+- 測試：`StdioE2ETests.testMalformedScalarArgumentsAreRefused`（真 binary）涵蓋以下情形，並比對 `entities/` 全部位元組前後相同：
+  - `dry_run: "true"`、`dry_run: null`；
+  - `citekeys` 混數字；
+  - `library_id: "5"`；
+  - 字串參數給數字與 null。
+  負控：Server.swift 換回 R1 之前的版本，7 個斷言失敗。MCP 測試 367 支全綠。
+
+---
+
+# 2026-09-26 識別碼只收 ASCII 數字（#589）
+
+ISSN、ISBN、ORCID 三者共用 `idCompact`。它用 `CharacterSet.alphanumerics` 過濾字元、用 `wholeNumberValue` 取值，兩者都接受 Unicode 數字。所以全形（U+FF10–FF19）或阿拉伯-印度數字（U+0660–0669）寫成的號能通過 mod-11 檢查，原樣成為 `normalized`。後果是：
+- 去重是比字串，這兩種寫法會被當成兩筆；
+- `akashic-verify-venue` 回讀時比不出差異；
+- `Venue.validate()` 也看不到。
+
+識別碼相等本身就足以做身分判定（`identity-is-judged-not-matched` 的封閉例外），所以這是一個看起來像決定性證據的假號。
+
+- `idCompact` 把非 ASCII 的英數字元換成 `?`，而不是濾掉：
+  - 長度照算，而 `?` 不是數字也不是 `X`，三個呼叫端不改一行就全部拒絕；
+  - 若是濾掉，夾在 ASCII 號裡的非 ASCII 字元會被靜默吞掉，號照樣通過。
+  - 判斷在 `uppercased()` 之前做，因為有些非 ASCII 字元轉大寫後會變成 ASCII（合字 `ﬀ` → `FF`）。
+- 已入庫的非 ASCII 號，在載入時走既有的「不合法識別碼 → 整檔隔離」路徑，與其他不合法的號同級。live store 實測 141 個值（issn 59、orcid 42、isbn 40），非 ASCII 0 筆。初版寫的 282 是量測腳本把每個值掃了兩次，R1 verify 抓到；新 binary 跑 `validate` rc=0，沒有新的隔離。零實例，不需要遷移。
+- PMID 以 `UInt64(s)` 解析，ROR 以 `Int(…)` 解析，都只收 ASCII。**DOI 的註冊者段同形**：`isNumber` 認全形、阿拉伯-印度數字與上標，所以 `10.１０３７/x` 會成為 normalized。初版只用「後綴可以含 Unicode」帶過，前綴卻沒處理；R1 verify 四席同指後，註冊者段也只收 ASCII，後綴不動。live store 2,445 個 DOI，非 ASCII 註冊者 0 個。
+- **與 issue Expected 的偏離**：issue 要的是「`Venue.validate()` 出聲」，實作是載入時整檔隔離，比出聲更強；零實例、沒有即時代價，這個偏離記在 issue。
+- `zero-instance-guards` 加第 32 列。
+- 測試：`testISSNRejectsNonASCIIDigits`（全形、阿拉伯-印度數字、混入一個、夾帶、全形 X）與 `testISBNAndORCIDRejectNonASCIIDigits`。負控：還原 `idCompact`，5 個斷言失敗。
+- **R2 verify**：DOI 後綴仍接受控制、格式與不可見字元（ZWSP、RLO、BEL、BOM、NUL、TAG、soft hyphen），它們渲染出來與真號相同，卻會成為另一個 normalized。現在後綴拒絕這些字元，定義沿用輸出閘與名字不變式的同一組性質，Unicode 字母照收。live store 2,445 個 DOI，受影響 0 個。負控：拿掉這道檢查，7 個壞輸入全部失敗。
+- **R2 後補（push 被 pre-push 擋下時發現）**：
+  - `InvisibleEscapeCoverageTests.testIdentifierDiagnosticsEscapeInvisibleScalars` 用一個含 ZWSP 與 TAG 字元的 DOI 當 fixture。R2 之後這個 DOI 建不出來，`XCTUnwrap` 失敗。
+  - 測試改成兩段：先斷言那個 DOI 在建構時被拒，再用仍進得了後綴的私用區字元（U+E000）驗訊息的逃脫。
+  - 同時發現「沿用名字不變式的同一組性質」這句話少了一格：名字不變式把 U+2800（盲文空白，So 類、不是 DI，渲染為空白）顯式列為不可見，DOI 後綴卻收它。現在 DOI 後綴也拒收 U+2800。live store 含 U+2800 的檔 0 個。
+
+---
+
+# 2026-09-26 export-tables 分得出團體作者（#596）；resolve-people 列表模式的篩選（#597）
+
+## #596：`publication_author` 的團體作者不再與未歸戶同形
+
+`export-tables` 過去把 `.organization` 作者寫成 `researcher_id` NULL＋`name_full`，與未歸戶的 `.literal` 完全同形。#378 花力氣把團體作者接到 `.organization`，到了關聯匯出這一層又被折回 literal 的樣子。下游（storyline 的 JSON 交付物）因此把三個已歸戶的團體作者報成「沒對到人」。另外，`--view` 的機構閉包只收隸屬與 parents，不收作者位指到的機構，所以 `name_full` 落成 key，外鍵也接不上。
+
+- `publication_author` 在最後加兩欄：
+  - `author_kind`：`person`／`organization`／`literal`；
+  - `organization_id`：團體作者時指向 `organization` 表，懸空的 key 為 NULL、不造 id。
+  - 加在最後是因為 `load.sql` 以 `INSERT … SELECT *` 依位置灌表。
+- 「還沒歸戶的」改成 `WHERE author_kind = 'literal'`；CLI 結尾的未歸戶計數同步改。先前以 `researcher_id IS NULL` 計數，會把團體作者算進去。
+- view 的機構閉包把被保留著作的團體作者一併收進來。
+- `load.sql` 的 DDL 加欄與外鍵。
+
+**下游影響**：CSV 多兩欄，前四欄的位置與語意不變。
+- 只讀前四欄、容許多出欄位的消費端：照舊可用。
+- 固定四欄解析、整列解包、或沿用舊版四欄資料表 schema 的消費端：要同步更新。
+- 以欄名讀的消費端：可以直接用 `author_kind`。
+
+**匯出結尾的計數**（R1 verify）：
+- 未歸戶只數 `author_kind = 'literal'`。
+- 另報「作者 key 懸空」（`author_kind` 不是 literal 而 id 為 NULL）：團體作者 key 懸空時，`validate` 也不報（#652）。
+- `researcher_timeline` 仍有同一個形狀：literal 與懸空 key 都是 NULL，另案 #651。
+
+**驗證**：
+- `RelationalExportTests`：三態可辨、懸空 org key、DDL；
+- `ViewExportTests`：團體作者進閉包、外鍵閉合、顯示名；
+- 真 binary 端到端：Python duckdb 1.5.5 執行產出的 `load.sql`，`organization_id` 以外鍵 join 得上；
+- 負控：拿掉閉包的團體作者迴圈 → 3 個失敗。
+
+## #597：`resolve-people` 的 `--citekey`／`--person`／`--tier` 在列表模式也收窄
+
+先前這三個篩選只作用於 `--apply`：列表一律顯示全部，用來防止「收窄後以為其他候選不存在」。代價是逐篇查證時只能自己 grep 全列表。
+
+現在不帶 `--apply` 時，篩選會收窄候選列與歧義條目（歧義條目以「任一命中的 person」比 `--person`），並印一行「候選 N 個（全部 M 個）、歧義 n 筆（全部 m 筆）」，原本要防的誤會由這一行照顧。`--apply` 模式不變。
+
+**#597 R1 verify 的修正**：
+- 收窄行移到零候選路徑的提早返回之前。先前 store 沒有唯一候選時，歧義段會被靜默收窄；DA 以真 binary 重現，畫面上只剩一句「任何提名層皆無命中」，而 exact 層其實命中了 2 筆歧義。那句話也改了：有歧義時改說「無唯一候選（歧義 N 筆見下）」。
+- 已否決的沉底列跟著用 `--citekey`／`--person` 收窄。它們沒有 tier，所以 `--tier` 不作用。四態計數仍涵蓋全庫；收窄時畫面上明說這兩件事。
+- 歧義段「用 --citekey／--person 收窄」的提示在 `--apply` 模式改成「不帶 --apply 時用…」，因為 `--apply` 不收窄歧義段。
+- 測試補齊：`--tier` 單獨使用與取交集、歧義條目以「任一 person」收窄、零候選路徑。負控共 6 個失敗。
+- `mcp-cli-parity` 的 `resolve_people` 列記下「CLI 列表收窄、MCP 列表面沒有」這個差異與理由。
+
+---
+
+# 2026-09-26 錯誤訊息裡的清單有筆數上限（#562）
+
+`AkashicService` 有幾處錯誤訊息把一整串 citekey、欄位名或 id 接起來，每一項有字數上限，但**項數沒有**。一次送幾千個不存在的 citekey，錯誤訊息就等比變長；而錯誤訊息和一般輸出一樣會進 LLM context。#236／#388 對輸出設了預算（MCP 48 KB、items 截 20 筆並揭露 `truncated`），錯誤訊息一直不在那張清單上。
+
+- 這幾處改走既有的 `listCapped`：只列前 10 項，超過時附「…（共 N 項）」。
+  - `export` 指名的 citekey 查無；
+  - `create_entry` 的非法欄位名；
+  - 三處 index rebuild 失敗的報告：resolve-people 的 writeFailed、confirmWriteFailed 與未套用；import-zotero 的 writeFailed；enrich 的已落地清單。
+- 判準照 issue 最後一節的現算法：`displaySafe…(…, max: N) }.joined(separator` 在 `AkashicService.swift` 裡已經沒有命中。其餘 `joined` 是固定列舉（tier、EntityKind）、已截斷的註冊表 key，或每桶已經 `listCapped` 的書寫系統衝突，都不是這個形狀。
+- 同批修 `Server.swift` 的 `argDict`（#561）：非字串值的鍵名清單原本是先組成一個字串再插值，消毒守衛認不出它，現在改成守衛認得的「逐項 `displaySafeInvisible` 再 `joined`」寫法，前 10 個鍵。
+- 分隔符從 `", "`／`"; "` 統一成 `"、"`（`listCapped` 的既有分隔）。沒有測試或呼叫端依賴舊分隔。
+- 測試：`ExportBoundaryTests.testMissingCitekeyListIsCappedWithTotal`（25 個不存在的 citekey → 列到第 10 個、不列第 11 個、揭露「共 25 項」）。負控：把 export 那處改回無上限，2 個斷言失敗。
+
+## R1 verify 之後（6 席，0 HIGH）
+
+- **三處 index rebuild 失敗報告還原成完整清單**（DA 席）：resolve-people 的 writeFailed、confirmWriteFailed、未套用，import-zotero 的 writeFailed，enrich 的已落地清單。
+  - 它們是**對帳資訊**。#627 R2 就在旁邊寫著「沒套用的候選也列出——index 重建失敗時它們不能跟著消失」，上限會讓第 11 筆以後正好在那一刻消失。
+  - 長度的界不靠項數：清單長度受呼叫端這一批的大小約束，整則訊息再經 `displaySafeAssembled` 的 96 KB 總量上限。
+  - 上限只留在 `export` 指名的 citekey 查無、`create_entry` 的非法欄位名兩處。那兩處回報的是呼叫端送來的錯誤輸入，列前 10 個就足以修正。
+- 放行表回到原本逐字釘住整個運算式的三條（R1 曾改成只認變數名，四席指出比較弱）。
+- 上一節說 issue 的現算 grep「已經沒有命中」，這句沒有意義：那個 grep 在修改之前也找不到東西，所以它量不到這次的改動（R1 verify）。實際的盤點是逐一檢查 `AkashicService.swift` 內每一個 `joined(separator`。延伸檔（例如 `UndecidedVerdicts.swift`）裡的清單有逐項上限，也受輸入上限約束（DA 席更正 security 席的說法）。
+- 測試位置：新測試原本插在 `testMCPGraphSanitisesAllThreeFormats` 的 doc comment 中間，那支測試因此丟了說明，已移正。
+- 誠實邊界：`create_entry` 那一處上限沒有專屬測試，只有 `export` 那一處有。
+
+---
+
+# 2026-09-26 #298 的目標確認閘：判準寫成「篩選式寫入」，`resolve-organizations --reject` 補進去（#580）
+
+#580 問的是：`resolve-venues --apply` 為什麼不在 `DestructiveTargetGate.destructiveCommands` 裡？同族的 `resolve-people` 與 `resolve-organizations` 都在。
+
+**診斷推翻了 issue 的前提。** `resolve-venues` 的 `--apply` 收的是 id 清單（`citekey:venueIndex:venueKey`），不是篩選式掃蕩。它與 `resolve-people` 的逐 id 腿（`--reject`／`--judge`／`--split-author`……）同形，而那些腿本來就不閘，理由與「只擋 CLI、不擋 MCP」相同：逐 id 顯式指名的呼叫端知道自己在寫什麼。所以這張表真正的判準是「篩選式寫入」，不是「會寫的命令」。
+
+照這個判準重看，找到一個真正的漏洞：`resolve-organizations --reject` 是篩選式的，收窄後的候選全部寫 rejected verdict，卻只有 `--apply` 被閘住。未指名 `--library` 時，它會照寫到 registry 解析出來的 store。
+
+- `resolve-organizations` 的閘條件改為 `apply || reject`，放在參數組合檢查之後。拒絕訊息寫出實際的旗標名（`--reject 拒絕執行`）。為此，`assertTargetNamed` 多了 `flag` 參數，預設 `--apply`。
+- `DestructiveTargetGate` 的 doc 寫明判準，並列出不閘的一類（逐 id 顯式指名的寫入腿，封閉列舉）。另外記下 `rename-person` 無條件呼叫閘、`rename` 沒有閘。這個不一致另案 #650，本表不替它裁決。
+- `mcp-cli-parity` 的 `--yes` 列更正兩句與程式不符的話：「`resolve-venues` 的 `--apply` 是篩選式掃蕩」與「`rename-person` 沒有這道閘」。
+- 測試：
+  - `testEveryFilteredRejectIsGated`：以源碼稽核確認帶布林 `--reject` 的命令，其閘條件含 `reject`；空掃描算失敗；
+  - `testResolveVenuesApplyIsAnIDList`：釘住「不在表內」的前提；
+  - `testOrgFilteredRejectRequiresANamedTarget`：用真 binary，未指名時拒絕且零寫入，帶 `--yes` 則放行。
+  - 負控：把條件改回只看 `apply`，6 個失敗。
+
+另外踩到一件事：doc 裡一度逐字寫出布林旗標的宣告，`testEveryApplyCommandIsEnumerated` 以字面比對，就把它當成一個命令，歸到上一個被掃到的 `create-entry`。現在 doc 不寫出那行宣告。
+
+## R1 verify（5 HIGH），推翻了上面的判準
+
+- **`authorize-names --apply` 是全庫布林掃蕩，卻沒有閘，稽核也看不到它。** 它的宣告寫出了 `: Bool`，而稽核只比對省略型別的寫法。現在它有閘、在表內，兩種寫法稽核都認得（`--reject` 同）。
+- **「逐 id 就不閘」被表內既有的成員推翻。** `enrich` 與 `enrich-from-zotero` 都是逐 id 的，它們的 doc 早就寫著「閘的成本是一行，豁免需要的理由比加上它多」。閘防的是**寫錯 store**，而從錯的 store 列出來的 id，在錯的 store 上全部對得上。所以 `resolve-venues` 的全部寫入腿（apply、reject、repoint、demote、undecided）都進表，#580 Impact 講的 campaign 批次因此受到保護。issue 的 Expected（三個 `resolve-*` 對閘給同一個答案）現在以「進表」達成。
+- **「不閘的只有一類」這個封閉列舉為假**：`fmt`、`migrate`、`migrate-provenance`、`import-*`、`create-entry`、`resolve-divergence`、`resolve-people` 的逐 id 腿都在表外，也都沒有閘。doc 改成照實描述，不寫封閉列舉；逐格裁決另開 #653。
+- `--yes` 的 help 與 parity 表 `--yes` 列的理由欄同步改寫。舊理由「CLI 篩選式、MCP 逐 id」在逐 id 也閘之後不再成立，真正的差別是 MCP 的 store 是 session 狀態（#310）。
+- 測試：
+  - 用真 binary：`resolve-venues --demote` 與 `authorize-names --apply` 未指名 store 時拒絕，不帶寫入腿的列表不擋；
+  - `testResolveVenuesGatesEveryWriteLeg`；
+  - 負控：拿掉 authorize-names 或 resolve-venues 主路徑的閘，對應測試變紅。
+- 未處理（LOW）：
+  - `rename-person` 的拒絕訊息仍寫 `--apply` 與 dry-run，但它兩者都沒有（併入 #650）；
+  - 消毒守衛放行表的 `^flag$` 是全域比對，沒有限定在閘的檔案。
+
+## R2 verify（0 HIGH；devils-advocate 因週額度中斷而缺席）
+
+- `resolve-organizations --undecided` 與剛閘住的 `resolve-venues --undecided` 同形，但它在閘之前就提早返回。現在也閘。
+- 拒絕訊息原本一律寫「先跑一次不帶 X 的 dry-run」，對逐 id 的腿、`--reject`、`rename-person` 都是假話，因為它們沒有 dry-run。閘多了 `hasDryRun` 參數：沒有 dry-run 的改說「不帶寫入旗標執行只會列出候選」。`rename-person` 不再冒稱有 `--apply`。
+- `resolve-people` 的逐 id 腿仍不閘。R2 指出，照新理由它們也該閘，但這一格留給 #653 逐格裁決。所以 issue Expected「三個 `resolve-*` 給同一個答案」只在**命令層**成立（三個都在表內）；腿層的一致性由 #653 承接。
+- 列表測試補上 `status == 0` 的斷言。
+
+---
+
+# 2026-09-26 懸空的團體作者與 venue 邊出聲（#579、#652）
+
+work 有三種參照邊：`.key` 作者、`.organization` 作者、`venues[].key`。先前只有第一種有懸空檢查（`crossRecordIssues` 的「作者 key 沒有對應的 people 檔」），另外兩種在 `validate`、`doctor`、App 都不出聲。
+
+- `crossRecordIssues` 補上兩種檢查：「團體作者 key 沒有對應的 organization 檔」與「venue key 沒有對應的 venue 檔」，都是 warning，理由與懸空作者相同。這個函式是三個面共用的，所以三個面都拿得到。
+- 若 key 本身不是合法的 StoreKey，三種訊息都另外註明「不可能對應任何記錄——手改或舊 binary 寫的」。記錄自身的 key 在 load 時已經驗過，所以這種邊不是「目標還沒建」，而是永遠建不出來。#579 要的「非法 key 出聲」就是這一句。
+- #579 另外提議用 error 級、與記錄 key 的 quarantine 對齊，這裡不採。quarantine 會讓一條壞掉的邊把整篇作品藏起來。
+- **live store 有 2 筆**：`anon1954technical` 的 `organization: American Psychological Association` 與 `anon2014pisa` 的 `organization: OECD`。它們是 2026-08-20 #340 批次手寫的，payload 是名稱而不是 key。處置交給人：
+  - 建立 org 記錄後改 key；或
+  - 改回 `literal:`，交給 `resolve-organizations`。
+  - 目前沒有把 `.organization` 退回 literal 的工具面，只能手改 YAML。
+- `zero-instance-guards` 加第 33 列。
+- 測試：
+  - `CrossRecordValidationTests.testDanglingCorporateAuthorAndVenueEdgeAreWarnings`
+  - `CrossRecordValidationTests.testInvalidStoreKeyEdgeSaysItCanNeverResolve`
+  - 負控：關掉兩個迴圈與非法說明，兩支都失敗。
+- **R2 verify**：MCP `doctor` 只送前 20 則跨記錄問題，而新警告排在 60 則 DOI／標題重複之後，那個面永遠送不出去。現在參照完整性的警告（懸空的作者、團體作者、venue、歧異候選、library）排在重複提示之前，`testReferenceIntegrityWarningsComeBeforeDuplicateNoise` 釘住這個順序（負控：排回去就失敗）。上面「三個面都拿得到」那句，在此之前對 MCP 面不成立。
+
+---
+
+# 2026-09-26 CLI 分開「命令列打錯了」與「命令列對、環境不對」（#549）
+
+store 缺佈局是執行期的前置條件失敗，CLI 卻回 `exit 64`（`EX_USAGE`）並印 top-level 的 `Usage: akashic <subcommand>`。issue 回報時，這讓人以為是旗標打錯，多跑了兩次 `--help`；以 exit code 分支的腳本也分不出這兩件事。
+
+## 做了什麼
+
+- 新增 `RuntimeFailure`（`Sources/akashic/RuntimeFailure.swift`）：走頂層的一般錯誤路徑，印 `Error: <訊息>`、exit 1、不印 usage。
+  - 它自帶消毒（`SanitizedErrorDescription`），payload 在擲出端逃一次，與 `ValidationError` 同一條紀律。
+  - 做成 enum，讓 `SanitizationBoundaryTests` 的「擲出站點逐 payload 比對」自動涵蓋每個站點。負控：拿掉一處的 `displaySafeInvisible`，守衛點名那一行。
+- `run()` 裡拋出的 `ValidationError` 仍回 64，但改印**該子命令**的 usage 與 `See 'akashic <子命令> --help'`。之前 ArgumentParser 用根命令渲染它；parse 階段的錯誤本來就是子命令 usage，這裡補成同一個形狀，巢狀命令也印完整路徑（`akashic library create`）。
+
+## 判準與逐站歸類
+
+判準是一個可獨立驗證的性質，寫在 `RuntimeFailure` 的 doc：**只看解析後的 argv 就判得出來 → `ValidationError`；需要讀 argv 以外的任何東西（檔案系統、檔案註冊表與 config、store 內容、服務層回應、輸入檔內容）→ `RuntimeFailure`。**
+
+2026-09-26 對 `Sources/akashic/` 的 `ValidationError` 站點逐一歸類。全樹 78 個，其中 10 個在 #617 範圍的 `Reference*` 三個檔、本輪不動，所以在範圍內的是 68 個：改成 `RuntimeFailure` 的 41 個，留下 27 個。（初版寫「留下 37 個都是只看 argv 的」，把那 10 個也算進去了，而其中幾個會讀檔——R1 verify 更正。）改成 `RuntimeFailure` 的 41 個：
+
+| 類 | 站點 |
+|---|---|
+| store 佈局與 library 解析 | `CLI.swift` 的 `openStore` 缺佈局、`resolved()` 的 registry 解析失敗 |
+| 檔案註冊表與 config 的狀態 | `FileCommands.swift` 的 key 已存在／路徑已註冊／key 未註冊（兩處）／註冊路徑不是 library；`LibraryCommands.swift` 的 library 已存在；`Commands.swift` 與 `ViewCommands.swift` 的「config.yaml 沒有 view」 |
+| 外部檔案不在 | 找不到 zotero.sqlite（`Commands.swift`、`EnrichFromZoteroCommand.swift`）、找不到提案檔（`EnrichCommand.swift`） |
+| 輸入檔內容 | `CreateEntryCommand.swift` 的 12 處（非 UTF-8、零筆、JSON 形狀、大括號未閉合……）、`EnrichCommand.swift` 的提案檔解析錯誤 |
+| store 內容決定的結果 | `Commands.swift`：citekeys 不存在、`--holder`／`--org` 或 `--citekey`／`--person`／`--tier` 沒有命中任何候選（三處）、套用集含寬鬆提名層、套用集沒有可套用的候選 |
+| 包裝的執行期錯誤 | `Commands.swift` 的 migrate、`LibraryCommands.swift`（寫入失敗與兩處包裝）、`EnrichCommand.swift` 的服務錯誤 |
+| 服務層回應形狀不符（內部錯誤） | `PersonDivergenceCommands.swift`、`GetEntryCommand.swift`、`PersonCommand.swift`、`PeopleCommand.swift` |
+
+留在 `ValidationError` 的 27 個都是只看 argv 就判得出來的：旗標組合、值的格式（UUID、StoreKey、`--tier`、`--rows`、候選 `key:shape`）、必填旗標、目標確認閘（只看有沒有 `--library`／`--yes`）、`migrate-venue-variants --apply` 的拒絕。
+
+兩處邊界值得寫出來：
+- ~~`update-person --fields` 留在用法錯誤：JSON 就是旗標值本身，stdin 只是同一個值的另一種送法。~~ R1 verify 指出這與判準矛盾（stdin 是 argv 以外），而且讓 `update-person` 與 `create-entry` 對同一個 stdin 壞 JSON 回不同的 code。R1 起拆成兩條：`--fields` 格式不對 → 64，stdin 內容不對 → 1。
+- 「套用集含寬鬆提名層」歸執行期：它要看 store 裡的候選才判得出來，雖然修法是加一個旗標。判準看的是**判斷需要什麼**，不是修法在哪裡。
+
+**沒有動的**：`Sources/akashic/Reference*` 三個檔（`ReferencesCommands.swift`、`ReferenceNominator.swift`、`ReferenceListExtractor.swift`）屬另一個 session 的 #617 範圍。其中讀檔失敗與 contract 版本不符那幾處依判準也該歸執行期，留給那邊處理。
+
+## 測試
+
+- `CLIExitCodeTests`（真 binary）：
+  - issue 的四個命令在缺佈局時回 1、不印 usage；
+  - `query` 的旗標組合錯誤回 64、印 `Usage: akashic query`；
+  - 巢狀子命令印完整路徑；
+  - parse 錯誤維持原樣。
+- 負控：`openStore` 改回 `ValidationError`，同時拿掉子命令 usage 那段，3 支測試、12 個斷言失敗；對照組照綠。
+- `AkashicCLITests` 全部 330 支通過。沒有既有測試斷言 exit 64。
+- `SanitizationBoundaryTests` 釘住的四個包裝站點 needle 改成新型別。
+
+## R1 verify 之後（6 席，0 HIGH、10 MEDIUM）
+
+- **只看 argv 的檢查搬進 `validate()`**：
+  - `library create`、`library add`、`library remove` 的 key 格式；
+  - `resolve-people --tier` 的值域；
+  - `update-person --fields` 的格式。
+
+  `validate()` 在 `run()` 之前執行，所以早於開 store。先前 `library create` 的 key 檢查排在開 store 之後，store 缺佈局時先報執行期失敗；而 `library add`／`remove` 把 key 檢查交給服務層，被包成 1。DA 實測：同一個 `"Bad Key"` 在 create 回 64、在 add 回 1。
+- **`update-person` 的 stdin 例外拿掉**：`--fields` 格式不對 → 64；stdin 內容不對 → 1，與 `create-entry` 同一類。
+- **`RuntimeFailure` 的 doc 寫明四個邊界**：stdin 算 argv 以外；服務層做的輸入驗證會被包成 1；exit 1 與「跑了、發現問題」共用；只看 argv 的檢查要放在 `validate()`。
+  - 服務層那一格沒有逐站盤點，記在 #654。
+  - exit 1 共用是一個選擇：#549 要求的是不回 64，本輪不再細分成 sysexits 的 66／78。以 exit code 分支的腳本分得開「用法」與「其他」，分不開「沒跑起來」與「跑了有問題」；後者要讀訊息。
+- **Reference* 三個檔的站點**交給 #654 追蹤，不只寫在這份 changelog 的散文裡。依判準應歸執行期的有：讀不到 `--text`、`--refs` 的 contract 版本不符、`--openalex` 讀不到。
+- **判準取代封閉表**：issue 的 Expected 第三項寫的是「一張封閉表的形狀，不是總括判準」。本輪兩者都給：
+  - 判準是一個可獨立驗證的性質（全域 `common-spec-prose-enumeration` 允許的那一種）；
+  - 上面那張逐站表是它在 2026-09-26 的封閉展開。
+  - 這個選擇在 #549 的 comment 裡記為裁決。
+- 過期註解：`CLI.swift` 與 `TerminalOutputSafetyTests` 提到「五個 `ValidationError` 包裝」的兩處，改成現在的型別。
+- 測試（`CLIExitCodeTests`）：
+  - `testArgvOnlyChecksRunBeforeTheStoreIsOpened`：五個情形在 store 缺佈局時仍回 64、印子命令 usage。負控：四處 `validate()` 改成空的，12 個斷言失敗。
+  - `testUpdatePersonStdinContentIsARuntimeFailure`。
+- 這支測試檔的沙箱補上 `AKASHIC_HOME`。akashic 找 registry 只認它，`HOME` 被忽略；同一天 verify 的 DA 席照「用假的 HOME」跑，真實 registry 被寫進一行並被切走 `current`，已還原。
 
 ---
 

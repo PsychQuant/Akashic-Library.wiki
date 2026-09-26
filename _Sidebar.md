@@ -5,6 +5,20 @@
 
 **2026-09**
 
+- [2026-09-27 `zero-instance-guards` 第 21 列重量（#571）](2026-09-27-zero-instance-row-21-remeasured)
+- [2026-09-27 `WritingSystem` 以 Unicode 名稱判定拉丁字母（#568）](2026-09-27-writing-system-latin-by-name)
+- [2026-09-27 `researcher_timeline` 加 `affiliation_kind`（#651）](2026-09-27-researcher-timeline-affiliation-kind)
+- [2026-09-27 `matchingKey` 在 scalar 上收斂空白（#574）](2026-09-27-matching-key-scalar-whitespace)
+- [2026-09-27 `rewritingProvenance` 的 venue 路徑有了行為測試（#590）](2026-09-27-identifier-migration-venue-provenance-test)
+- [2026-09-27 enrich 的來源行不再把計畫說成已發生（#542）](2026-09-27-enrich-provenance-state-keys)
+- [2026-09-26 store-source 拒收 0 byte 的內容（#546）](2026-09-26-store-source-rejects-empty)
+- [2026-09-26 MCP 的畸形清單／物件參數整個呼叫拒絕（#561）](2026-09-26-mcp-malformed-list-args)
+- [2026-09-26 識別碼只收 ASCII 數字（#589）](2026-09-26-identifier-ascii-digits)
+- [2026-09-26 export-tables 分得出團體作者（#596）；resolve-people 列表模式的篩選（#597）](2026-09-26-export-tables-corporate-authors)
+- [2026-09-26 錯誤訊息裡的清單有筆數上限（#562）](2026-09-26-error-list-caps)
+- [2026-09-26 #298 的目標確認閘：判準寫成「篩選式寫入」，`resolve-organizations --reject` 補進去（#580）](2026-09-26-destructive-gate-filtered-reject)
+- [2026-09-26 懸空的團體作者與 venue 邊出聲（#579、#652）](2026-09-26-dangling-org-author-and-venue-edge)
+- [2026-09-26 CLI 分開「命令列打錯了」與「命令列對、環境不對」（#549）](2026-09-26-cli-runtime-failure-exit-code)
 - [查過未決的記錄、逐篇判定與 apply 並存（#619、#636；change `resolution-verdict-states`）](2026-09-25-resolution-verdict-states)
 - [2026-09-25 — org-undecided-leg（#643）](2026-09-25-org-undecided-leg)
 - [2026-09-25 person／organization 的記錄檔預算預警（#645）](2026-09-25-holder-verdict-budget)
