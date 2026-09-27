@@ -1,6 +1,6 @@
 # Changelog
 
-全部 105 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
+全部 109 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
 
 ---
 
@@ -45,6 +45,34 @@
 ## R2 之後補的量測
 
 R1 加的「先做 NFC」沒有量過就 commit 了。補量：live store 5,189 個 authorized 名字全部已是 NFC，加上 NFC 後分類改變 0 個。
+
+---
+
+# 2026-09-27 venue 名字內容的不變式寫進 spec（#570）
+
+#554 D8 把 venue 名字內容的不變式裝在 `Venue.validate()`（error 級、寫入期），但規範文字只寫在 `docs/store-format.md` §5.7，`venue-entity` spec 沒有對應的 Requirement。後果是 Spectra 的 drift 與 audit 看不到它：審查一個動到 venue names 的 change 時，讀 spec 的人會以為合法的 venue 記錄只受「authorized／variant 互斥」與「variant 不帶時間欄位」兩條約束。
+
+## 改了什麼
+
+- **spec**：Spectra change `venue-name-wellformedness-spec`（已 archive）在 `venue-entity` spec 新增 Requirement「Venue name well-formedness」。它以規格語言寫出六條不變式：
+  1. canonical 形；
+  2. 不含輸出閘 `UnsafeToEmitScalar` 的成員（扣掉私用區），ZWJ／ZWNJ 只在兩個脈絡合法；
+  3. 至少一個 L 或 N 類字元；
+  4. 同一張清單內沒有 canonical 相等的兩筆，沿革豁免照 §5.7 的「不相交」定義；
+  5. 同名段的組內求值上限 5,000 對；
+  6. 整筆的求值上限 100,000 對。
+
+  另有八個 scenario。
+- **§5.7 的定位**：§5.7 仍是逐字元判定的細節來源（scalar 類別、接合字元的兩個脈絡、訊息措辭），spec 明寫兩者要一起改。§5.7 開頭那句「在 spec 補齊之前，本節是唯一的規範來源」改成指向這條 Requirement。
+- 沒有程式碼改動。
+
+## 驗證
+
+- 六條不變式逐條與 §5.7 並排對照，數字與例外條件一致。
+- 每個 scenario 都有 `VenueNameInvariantTests` 的既有測試對應（50 條全綠）：尾隨空白、TAG 字元、波斯文合法 ZWNJ、`×`、`1843`、Sankhyā 的不相交與端點相等、authorized 重複、超過 100 筆同名段。
+- TAG 字元的拒絕另以真 binary 實跑過（#569 同日）。
+
+`spectra task done` 認不得這個 change 的 task 編號，所以 archive 裡 tasks.md 的勾選框沒被勾上。三個 task 都已完成，以本檔為準；archive 目錄受保護，不去手改。
 
 ---
 
@@ -115,6 +143,106 @@ issue 的 Expected 把 id 列為「可能」。它正是 join 所需，所以一
 
 ---
 
+# 2026-09-27 輸出閘從列舉改成性質（#569）
+
+`UnsafeToEmitScalar` 是 `displaySafe` 與 JSON 出口判斷「哪些字元不得原樣輸出」的唯一定義。它原本是一張列舉：C0／C1／DEL、LS／PS、bidi override 與 isolate、LRM／RLM／ALM、BOM。整個 Cf 類別的其餘 150 個碼位不在裡面，其中最要緊的是 U+E0020–E007F 的 TAG 字元，這是經典的隱形文字載體；ZWSP、SHY 也不在。結果是：
+
+- 這些字元會原樣送進 LLM context；
+- 同一個字元，名字輸入閘拒絕它，輸出閘卻放行它——兩份規格對同一個字元給出不同答案。
+
+## 裁決（使用者 2026-09-27）
+
+輸出閘改用性質，與 `escapingInvisibleScalars` 同一份定義：Default_Ignorable、Cc、Cf、Zl、Zp、非 U+0020 的空白、私用區（Co）、U+2800。
+
+ZWJ／ZWNJ 分兩種輸出處理：
+- 人可讀輸出保留原字元。它們是波斯文、阿拉伯文與印度系文字正字法的一部分，逃脫後會出現看得見的逃脫序列。
+- JSON 出口逃脫成 `‌`／`‍`。這是 JSON 自己的逃脫語法，解回來逐字相同，無損。
+
+## 改了什麼
+
+- `UnsafeToEmitScalar.contains` 改成上述性質。新增 `escapesInDisplay`（扣掉 ZWJ／ZWNJ），`displaySafe` 用它。`escapingInvisibleScalars` 改成直接呼叫 `contains`，兩者從此是同一份。
+- **預算**：`escapedScalarCount` 從常數 8 改成依碼位計算。BMP 內是 8；BMP 以外 `%04X` 會印五或六位，是 9 或 10。性質化之後集合含 TAG 字元與補充私用區，常數會讓每次逃脫少算一到兩格。
+- **名字輸入閘**：拒絕的集合寫成「`UnsafeToEmitScalar.contains` 扣掉私用區」，語意不變——私用區本來就不擋，非 U+0020 的空白本來就由 canonical 檢查先擋。三支訊息的分類以 `isBidiControl` 等屬性重建，與舊列舉逐字等價。DOI 後綴閘同樣改寫成「扣掉私用區」。
+- **JSON 出口**：`AkashicService.jsonString` 是 CLI `--json` 與 MCP 回應共用的序列化點，序列化之後套 `escapingUnsafeScalars`。`query --json` 與位元組預算的量測點 `jsonBytes` 也一併對齊。在此之前，只有 `bootstrap-people --json` 走這一道。
+- `docs/store-format.md` §5.7 第 2 條、`mcp-cli-parity` 的 update_venue 列，以及程式裡七處「#569 另裁」「局部圍堵」的註解，改成現況。
+
+## 影響
+
+live store（唯讀量測）：沒有私用區字元；有 62 個非標準空白（U+2009、U+2002、NBSP）和 5 個軟連字號。這些字元在人可讀輸出會變成逃脫序列；JSON 無損。
+
+另一個 session 負責的 `ReferencesExtractTests` T57 經使用者同意改了一行斷言。`references extract` 對 PDF 文字逐欄 `displaySafe`，所以 U+E000 現在輸出成 `\u{E000}`。那支測試要驗的是「私用區字元不被當成軟連字號」，這件事仍然成立。
+
+## 測試
+
+`SanitizationBoundaryTests` 新增四支：
+
+- 逃脫長度逐碼位核對；
+- 性質是舊列舉的超集；
+- ZWJ／ZWNJ 在人可讀輸出保留、在 JSON 逃脫且無損（含 TAG 字元的 surrogate pair）；
+- 名字閘的拒絕集合等於輸出閘扣掉私用區。
+
+`VenueAuthorizedWriteTests` 新增一支 service JSON 出口的測試。
+
+負控五組，都紅：
+
+1. 逃脫長度改回常數 8；
+2. `escapesInDisplay` 不扣接合字元；
+3. 名字閘不扣私用區；
+4. 性質拿掉 Zs 與 Co；
+5. `jsonString` 不逃脫。
+
+全套 2,907 條 0 失敗。
+
+真 binary 驗證：
+- `--authorize` 帶 TAG 字元時，錯誤訊息印出 `\u{E0041}`；
+- 波斯文刊名在人可讀輸出保留 ZWNJ，`venue --json` 輸出 `‌`、解回來逐字相同；
+- live store `validate` rc=0，沒有新的 error。
+
+---
+
+# 2026-09-27 resolve-organizations 的逐篇判定（#647）
+
+#643 讓 CLI 的篩選式 `--apply` 排除查過未決的候選。這個排除本身是對的：有人查過而判不出來的配對，不該被批次帶走。問題是 CLI 沒有逐 id 的歸戶，所以這些候選在 CLI 上**歸戶不了**，只能改走 MCP。
+
+## 裁決（使用者 2026-09-27）
+
+比照 resolve-people 的 `--judge`：理由必填，寫成逐篇判定。
+
+## 改了什麼
+
+兩面同時新增 judge 腿，走同一個函式 `judgeOrganizations`：CLI 是 `--judge`，MCP 是 `akashic_resolve_organizations` 的 `judge` 參數。
+
+- **格式**：`<列表的 id>@<orgKey>=理由`。id 的解析與 #643 的未決腿共用（`parseOrgIDSpecs`，訊息的名詞參數化，未決腿的訊息逐字不變）。歧義條目也收：歧義的意思是提名器分不出來，不是人分不出來。
+- **寫入**：把那一列歸戶到 orgKey，並寫一筆 confirmed verdict，rule 是 `org-judged`，理由進 statement。
+- **判定層級**：`org-judged` 是 judged 層級封閉列舉的第三列，是顯式加入的。沒有沿用 `author-organization-judged`，因為這條腿的 holder 還有 person 的隸屬與 organization 的上級機構，不只作者位。
+- **兩類失敗分開**（同 people 的 judge）：
+  - 輸入錯整批拒絕、零寫入：格式、id 不在這次列表上、orgKey 不是那一列提名的、理由空白或超過 4,096 位元組、同一列判給兩個 org、person 與 organization 同 key 而兩列都在列表上。
+  - store 狀態不符該筆略過並具名：work 的 citekey 重複或共用 id、上級機構判給自己或會成環、套用時那個位置已不是那個 literal。
+- **成環檢查**：`OrgResolver.resolve` 對候選有 #166 的成環守衛，但歧義報告刻意不過濾會成環的候選，所以這條腿在寫入端檢查：既有的 `.key` parents 加上本次已接受的判定。
+- **單獨呼叫**，不與 apply、reject、undecided 組合。CLI 也拒絕 `--holder`／`--org`，因為 id 已經點名了列與 org。CLI 另過 #298 的目標確認閘。
+- 篩選式 `--apply` 的排除訊息改成指路 `--judge`。`mcp-cli-parity` 的 resolve_organizations 列、`docs/store-format.md` 的判定層級、`judgedRules` 的 doc 都已同步。
+
+## 測試
+
+`OrgJudgeLegTests` 五支：
+
+- 候選列：歸戶、judged 層級、理由與 rule 尾註；
+- 歧義條目；
+- 查過未決的候選可以判；
+- 上級機構成環略過、另一個照常落地；
+- 輸入錯整批拒絕。
+
+另有 `OrgUndecidedCLITests` 的真 binary 測試：排除訊息指路、`--judge` 歸戶、組合拒絕。`VerdictRecordKeyTests` 的封閉列舉計數從 2 改成 3。
+
+負控四組，都紅：
+
+1. 拿掉成環檢查；
+2. rule 改回 nominated；
+3. 空白理由的檢查只看空字串；
+4. 同一列判兩次的檢查改用 id。
+
+---
+
 # 2026-09-27 多個 DOI 的匯出：第一個進 DOI，其餘進 addendum（#543）
 
 `Entry.doi` 是清單：一筆 work 可以有多個 DOI（#394 的裁決；多數是 APA 一九九〇年代的 `10.1037//x` 與 `10.1037/x` 成對，兩個都是真的號）。`.bib` 匯出卻把整個清單用逗號串成**一個** `DOI` 欄位。biblatex 的 `DOI` 裝一個 DOI、渲染成一條連結，串起來的是一個不存在的 DOI——live store **202 筆**（issue 立案時是 196）的連結是死的。
@@ -161,6 +289,55 @@ issue 的 Expected 把 id 列為「可能」。它正是 join 所需，所以一
 - 修法不是再修三處，是**抽成單一定義**：`NameNormalization.whitespaceTokens`（以 White_Space scalar 切、不回空 token）。`matchingKey` 自己、`LooseNameKey`、`LooseTitleKey`、`PersonBootstrap` 都呼叫它。四處各寫一份切法，正是 R1、R2 兩輪一再找到新一處的原因。
 - 測試：`LooseNameKeyTests.testSiblingKeysKeepACombiningMarkAfterASpace`、`PersonBootstrapTests.testSwappedOrderKeepsACombiningMarkAfterASpace`，在修正前的程式上紅。
 - 量測沿用本 changelog 開頭那一個：live store 沒有「空白後緊接組合符號」的字串，四個鍵在 live store 上都不變。
+
+---
+
+# 2026-09-27 掛錯刊的 ISSN 拿得掉了，也看得見（#588）
+
+ISSN 的 mod-11 檢查碼擋得住亂碼，擋不住**合法但屬於姊妹刊的號**。JRSS-A、B、C 在模糊搜尋下都會命中，而 #556 起 `akashic-verify-venue` 會把查到的 ISSN 寫進 venue。在此之前兩件事都做不到：
+
+- 看出一個號掛在兩本刊上：沒有任何檢查。
+- 把掛錯的號拿掉：`add_issn` 只能加；唯一的路是手改 YAML。
+
+## 改了什麼
+
+**移除面，兩面同契約**：CLI `update-venue --remove-issn <issn>=理由`，MCP `akashic_update_venue` 的 `remove_issn`，同走 `updateVenue`。
+
+- 理由必填，只進報告（`issnRemoved`）與 git 歷史，不寫進 store。這是使用者 2026-09-27 對三個移除面（#572／#586／#588）的裁決。
+- 因為理由與被移除的號只剩 git 這一份副本，移除前要求那筆 venue 檔已 commit、沒有未提交修改。這道閘沿用 #573 的 `assertRetiredVerdictsRecoverable`，一般化成 `assertRecordsRecoverable`（#573 的呼叫改為呼叫它，行為不變）。
+- 整批拒絕、零寫入的情形：缺 `=`、號不合法、理由空白或超過 4,096 位元組、同一個號在一次呼叫裡重複、這本刊沒有這個號、同一個號同時在 `add_issn` 與 `remove_issn`。
+- 逆操作是 `--add-issn` 加回來。
+
+**守衛**：`validate` 對同一個 ISSN 掛在 2 個以上 venue 報 warning（`crossRecordIssues`，以正規形比對，與 `add_issn` 的去重同一條規則）。訊息兩個出口都說：其中一筆記成了姊妹刊的號，就用 `--remove-issn`；兩筆是同一本刊，就用 record-divergence 記下、resolve-divergence 合併。
+
+## 裁決
+
+`zero-instance-guards` 加第 36 列。2026-09-27 實測 live store：venue 485 筆、ISSN 值 59 個、distinct 59、掛在 2 個以上 venue 的 0 個。
+
+`two-kinds-of-edits` 加一列：移除是判定（號本身合法，錯的是它屬於哪本刊）。store 內「留 verdict」這一格有記錄地不兌現，兌現它的是 git。
+
+`mcp-cli-parity` 的 `akashic_update_venue` 列補上兩面契約。
+
+## 測試
+
+`ISSNRemovalTests`：
+
+- 移除並回報理由、其餘的號保留、理由不進 store；
+- venue 檔有未提交修改時整批拒絕、零寫入；
+- 六種輸入錯整批拒絕；
+- 同一個 ISSN 掛在兩本刊上是 warning，兩個 key 都點名；只有一本刊的號不報。
+
+負控三組：
+
+1. 拿掉 git 副本的閘：紅。
+2. 重號門檻改成 99：紅。
+3. 拿掉「同時加與移除」的檢查：紅。
+
+真 binary 驗證：用 scratch store（有 git）走完整流程。`validate` 印出重號 warning；檔案未 commit 時移除被拒、錯誤訊息點名原因；commit 之後移除成功，`issnRemoved` 帶理由，store 裡查不到理由字串；再跑 `validate`，warning 消失。
+
+## 附帶
+
+同一輪 push 被 `SanitizationBoundaryTests` 擋下。原因是 #647 兩處的豁免註記沒有寫出插值的第一個識別字（`Self`），補上後以獨立 commit 修掉。本輪新寫的註記依同一條規則寫。
 
 ---
 
