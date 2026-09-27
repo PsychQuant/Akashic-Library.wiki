@@ -1,6 +1,6 @@
 # Changelog
 
-全部 92 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
+全部 96 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
 
 ---
 
@@ -48,6 +48,29 @@ R1 加的「先做 NFC」沒有量過就 commit 了。補量：live store 5,189 
 
 ---
 
+# 2026-09-27 repoint／demote 刪判定記錄之前要求 git 裡有副本；CLI 全列被刪的判定（#573）
+
+`ResolutionLedger.supersede`（#554 D20）讓 `resolve-venues --repoint`／`--demote` 在寫新判定時**刪掉**同一配對的相反判定。doc 與兩面描述都說代價由 git 承擔（「歷史留在 git」），但**沒有任何東西確認 git 在**：repoint／demote 的前置只有 store format。campaign 的常態節奏是 apply 很多筆再一次 commit，正是最常沒 commit 的時候——那時被刪的判定沒有任何副本。另外，`verdictsRetired` 兩面都截 20 筆，CLI 的操作者無法列舉第 21 筆之後被刪了什麼。
+
+**裁決（使用者 2026-09-27）：issue 列的 (a) 與 (c) 兩項都做。**
+
+- **(a) 刪之前要求 tracked＋clean**：repoint／demote **真的會退役判定時**，在任何寫入之前，對那些會失去判定的 venue 檔跑 `resolve-divergence` 同一支檢查（`LibraryStore.filesNotSafelyRecoverable`：tracked、無未提交修改、HEAD 可解析、無 assume-unchanged／skip-worktree）。
+  - 不過就整批拒絕、零寫入，訊息列出每個檔的原因、指路「先 commit 再跑」。
+  - store 根本不在 git 工作樹時另說這一件（先前那支檢查對非工作樹會回「無法執行 git」，指錯原因）。
+  - 實際上每次 repoint／demote 都會退役該配對的 confirmed，所以這等於「repoint／demote 之前要 commit」。這是 issue 寫明、裁決時接受的取捨。
+- **(c) CLI 面全列**：`resolveVenues` 多一個 `retiredLimit` 參數。MCP 面傳 20（輸出進 LLM context），CLI 面傳 nil 全列，與 `validate` 的面級截斷分工一致。`mcp-cli-parity` 的 `akashic_resolve_venues` 列記為有記錄的差異。
+- (b)（把被刪的判定寫成一筆 retired 記錄）沒有選。
+- 兩面描述（MCP tool 描述、CLI 的 `--repoint`／`--demote` help）寫明新前置。
+- 測試（`VenueAuthorizedWriteTests`）：
+  - `testRetiringVerdictsIsRefusedOutsideGit`：拒絕，判定與邊都沒被改；
+  - `testRetiringVerdictsIsRefusedWhenTheVenueFileIsDirty`：apply 之後沒 commit 就 demote → 點名那個 venue 與「未提交」；commit 之後就過；
+  - `testVerdictsRetiredIsNotCappedForTheCLIFace`：26 筆全列。
+
+  負控：拿掉 demote 路徑的閘，前兩支 5 個斷言失敗。
+- 既有 17 處 repoint／demote 測試改成先 commit store 再呼叫（新增測試 helper `StoreGitCommit`，同樣剝除 `GIT_*`）。這正是新契約要使用者做的事，測試照同一個流程走，產品碼沒有開任何後門。
+
+---
+
 # 2026-09-27 `researcher_timeline` 加 `affiliation_kind`（#651）
 
 `export-tables` 的 `researcher_timeline.organization_id` 用 NULL 表示「未歸戶」。但隸屬是 `.key(k)` 而 k 懸空時，那一列同樣是 `organization_id` NULL、`value` = k。字面「iss」與懸空的 key「iss」在這張表裡完全分不開。#596 在 `publication_author` 修過同一個形狀（`author_kind`），同一個論證在這裡也成立。
@@ -65,6 +88,27 @@ R1 加的「先做 NFC」沒有量過就 commit 了。補量：live store 5,189 
 
 - `RelationalExport` 型別 doc 裡的欄位清單停在很早的版本（沒有 `note`、`organization_id`，欄名也不對），改成現況並指向 `columns` 與 DDL。
 - 同形的姊妹格：`researcher.affiliation_current`（現況便利欄位）同樣分不開 key 與 literal，也沒有機構 id。開 #656 追蹤。
+
+---
+
+# 2026-09-27 多個 DOI 的匯出：第一個進 DOI，其餘進 addendum（#543）
+
+`Entry.doi` 是清單：一筆 work 可以有多個 DOI（#394 的裁決；多數是 APA 一九九〇年代的 `10.1037//x` 與 `10.1037/x` 成對，兩個都是真的號）。`.bib` 匯出卻把整個清單用逗號串成**一個** `DOI` 欄位。biblatex 的 `DOI` 裝一個 DOI、渲染成一條連結，串起來的是一個不存在的 DOI——live store **202 筆**（issue 立案時是 196）的連結是死的。
+
+**裁決（使用者 2026-09-27）：清單第一個進 `DOI`，其餘進 `addendum`。**
+
+- `.bib`：`DOI` 只放清單第一個。其餘以「Other DOI(s): …」接進 `addendum`；已有 addendum 時接在後面，不覆蓋來源給的內容。其餘的號仍是真的號，丟掉等於丟掉一次身分判定，而讀 .bib 的人會以為那是全部。
+- csl-json：同一個形狀（單值的 `DOI` 被逗號串接），比照處理。其餘接進 `note`，因為 CSL 沒有 addendum。兩面用同一個函式（`BibExport.appendingOtherDOIs`），同一句話。
+- 單一 DOI 不產生 addendum／note。
+- live store 202 筆多 DOI 的記錄裡，已有 addendum 的 0 筆。
+- 測試（`IdentifierExportTests`）：
+  - 三個 DOI → 第一個進 `DOI`、其餘進 addendum、第一個不重複；
+  - 已有 addendum 時接在後面；
+  - 單一 DOI 不產生 addendum；
+  - csl-json 那面。
+
+  原本釘住逗號串接的 `testMultipleIdentifiersAreAllEmitted` 改寫成新契約（它的理由「不得只留一個」仍成立，其餘的號現在住在 addendum）。實作前三條紅；csl-json 那條的負控（CSLExport 換回修正前）2 個斷言失敗。
+- `pmid`／`isbn` 維持逗號串接：它們不渲染成連結，沒有死連結的問題。
 
 ---
 
@@ -96,6 +140,47 @@ R1 加的「先做 NFC」沒有量過就 commit 了。補量：live store 5,189 
 
 ---
 
+# 2026-09-27 不可逆的命令要指名目標 store（#653、#650）
+
+`DestructiveTargetGate` 防的是寫錯 store：沒有 `--library`、也沒有 `--yes`，就不寫。#580 把 `resolve-venues` 的全部寫入腿、`authorize-names --apply` 放進表內之後，verify 列出表外還有一批會寫 store 的命令沒有閘，#653 追蹤；其中 `rename` 沒有閘而 `rename-person` 有，另開 #650。
+
+## 裁決（使用者 2026-09-27）
+
+**只閘不可逆的**：`resolve-divergence`、`rename`、`migrate`、`migrate-provenance`。
+
+判準與 `disambiguate-before-irreversible-writes` 的適用二類相同：看逆操作與正操作是否同級。
+- 這四個命令的後果是合併加刪檔、全庫參照改寫、格式遷移。寫到錯的 store 上，要回去得靠 git 或備份。
+- 其餘會寫 store 而沒有閘的命令，都是可逆或冪等的寫入、匯入、格式化、`resolve-people` 的逐 id 腿。寫錯了可以再寫回來，加閘只多摩擦、換不到東西。
+
+所以那些命令沒有閘，是一個裁決，不是遺漏。
+
+## 改了什麼
+
+- **`destructiveCommands` 加四個命令名。**
+- **有乾跑的命令只在不帶 `--dry-run` 時閘。** `migrate`、`migrate-provenance`、`resolve-divergence` 預設就寫，`--dry-run` 只預覽。乾跑什麼都不寫，閘它只會擋住使用者檢查自己要做什麼。
+- **拒絕訊息的出路要說對。**
+  - `assertTargetNamed` 多一個 `dryRunFlag` 參數。先前的出路只有兩種說法：「不帶寫入旗標就是預覽」，以及「這個寫入沒有 dry-run」。預設就寫的命令兩種都不適用：它沒有寫入旗標可以不帶，但有乾跑旗標可以加。現在它的訊息是「加 --dry-run 可以先看到會改什麼」。
+  - `rename` 沒有乾跑，訊息維持「這個寫入沒有 dry-run」，不叫人去跑一個不存在的旗標。
+- `DestructiveTargetGate` 的 doc 與 `mcp-cli-parity` 的 `--yes` 列都改寫成裁決。兩處都刻意不逐一點名其餘命令，因為清單會過期，判準不會。#580 R1 寫過「不閘的只有一類」，當場就被找到六個反例。
+
+## 測試
+
+`ResolveVerdictCLITests.testIrreversibleCommandsRequireANamedTarget`，用真 binary 跑：
+- 四個命令在未指名目標時都被拒；
+- 出路逐一核對（三個說「加 --dry-run」，rename 說「沒有 dry-run」）；
+- `migrate --dry-run` 與 `migrate-provenance --dry-run` 不被閘擋。
+
+負控兩組：
+1. 把兩個命令檔還原成 HEAD（拿掉四個閘呼叫）：9 紅。四個命令的「拒絕」與「出路」各 4 條，另一條是 `migrate-provenance` 在沒有 digest 時 rc=0。
+2. 只把出路改回舊的二選一：恰好紅 3 條，就是三個有乾跑的命令；rename 那條照綠，符合預期。
+
+## 誠實邊界
+
+- 閘只作用在 CLI。MCP 面沒有這四個能力的寫入 tool（`resolve-divergence` 與三個遷移屬 CLI-only 表的維運例外），所以兩面沒有新的不對稱。
+- `rename` 在閘之後仍然沒有乾跑。要先看影響範圍，只能先在副本上跑一次。補乾跑是另一件事，本輪不做。
+
+---
+
 # 2026-09-27 `rewritingProvenance` 的 venue 路徑有了行為測試（#590）
 
 `IdentifierMigration.rewritingProvenance` 有兩個呼叫端：
@@ -110,6 +195,22 @@ R1 加的「先做 NFC」沒有量過就 commit 了。補量：live store 5,189 
 - **裁決寫在測試名裡**：改寫成正規形（issue 要求兩者擇一）。這就是現行實作的行為；測試把它從「doc 說它會這樣」變成「測試證明它這樣」。不改寫的話，reference 會指向一個 store 裡已經不存在的字面，`validate` 照樣過（它比 normalized），但讀的人對不上。
 - 負控：venue 那個呼叫改傳空的改寫清單，2 個斷言失敗。
 - `testAResidueValuedReferenceCannotBeWrittenAtAll` 的 doc 裡「venue 那條零行為測試——記 #590」同步改寫。
+
+---
+
+# 2026-09-27 store 的 git 呼叫釘死 `/usr/bin/git`（#585）
+
+`LibraryStore.git` 以 `/usr/bin/env git` 啟動子程序，環境只剝除 `GIT_*`（#239），`PATH` 原樣繼承。#558 R3 verify 用一支二十行的 `git` shim 排在 `PATH` 前面，讓可回溯性閘從「拒絕消歧」變成「✓ 併入、刪檔、rc 0」。#239 的 doc 說「答案不該被呼叫者的環境改變」，但 `PATH` 決定的是**哪個程式回答問題**，那句話對它不成立。
+
+**裁決（使用者 2026-09-27）：釘死 `/usr/bin/git`。**
+
+- `LibraryStore.gitExecutable = "/usr/bin/git"`：直接執行這個路徑，不經 `PATH`。它不存在時 `git(_:in:)` 回 nil，呼叫端一律 fail-closed；`cannotRun` 的訊息點名這個路徑與 #585。
+- 代價是裁決時接受的：把 git 放在別處的環境（nix 一類）這幾個命令會具名拒絕。macOS 上 `/usr/bin/git` 一定存在。
+- 測試 fixture（`GitFixture.run`／`capture`）同批改成絕對路徑，issue 點名它與產品碼同形。
+- `GitSpawnHygieneTests` 原本只用 argv 裡的 `"git",` 字面偵測「哪裡起了 git」。改成直接執行絕對路徑之後，這個字面消失，守衛會看不見這幾個呼叫點，所以偵測條件擴充成也認 `"/usr/bin/git"`。
+- **擴充偵測當場抓到一個既有漏洞**：`PrePushHookTests` 直接執行 `/usr/bin/git`，卻**沒有剝除 `GIT_*`**。舊偵測一直看不到它，而它正是在 pre-push hook 裡跑的測試，hook 環境帶著 `GIT_DIR`（#234／#239 的形狀）。已補上剝除。
+- 測試：`GitSpawnHygieneTests.testAShimEarlierInPathDoesNotAnswerForGit`，把一個會印 `SHIM-ANSWERED` 的 shim 放在 `PATH` 最前面，驗證答案來自真的 git。負控：`LibraryStore.git` 改回經 `/usr/bin/env`，2 個斷言失敗。
+- 範圍：store 的 git 呼叫全部經 `LibraryStore.git`。`TractatusDocs` 的 corpus 管線另有兩處 `/usr/bin/env git`，不是 store 的閘，不在本張範圍。
 
 ---
 
