@@ -1,6 +1,6 @@
 # Changelog
 
-全部 97 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
+全部 99 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
 
 ---
 
@@ -262,6 +262,69 @@ R1 把來源欄位寫進 MCP schema，等於正式邀請呼叫端送它們；核
 
 ---
 
+# 2026-09-27 建檔回報 DOI 命中、bootstrap 第 1 步照實寫、散文守衛逐根跑（#637、#638、#644）
+
+## #637：`create-entry` 在 DOI 已在庫時具名回報
+
+`createEntries` 原本不檢查 DOI。store 已有同一篇時照常新建，只在 citekey 撞名時自動加尾碼（`xxx2020b…`），整個過程沒有提示。立案時量到 16 組「同一個 DOI 對到兩筆記錄」，其中 13 組是這個形狀。
+
+依 #611 已寫下的立場，DOI 相同只是提名，不是同一性證據：更正啟事與原文會共用 DOI，一筆 work 也可以有多個 DOI。所以做法是**只回報、不拒絕**：
+
+- `BatchCreateReport.doiHits`：這一筆的 DOI 已在庫，或同一批稍早的一筆已用過時，列出命中的 citekey。比對走 `canonicalDOIs` 的正規形。
+- 兩面同一份：MCP `akashic_create_entry` 的回應帶 `doiHits`，CLI `create-entry` 印 ⚠。每個 DOI 至多列 20 個 citekey。
+- 測試（`BatchCreateTests`）：已在庫、同一批重複、MCP 單筆 payload。負控（拿掉回報）紅 6 條。
+- `mcp-cli-parity` 的 `akashic_create_entry` 列記為契約有改、裁決不變。
+
+#611 是同一個問題在 Zotero 匯入路徑上的版本，本輪沒有動。
+
+## #638：`akashic-bootstrap` 第 1 步照實際可行的查法寫
+
+示範的 `akashic_search(query: …)` 不存在：`akashic_search` 只有作者、刊名、年份、tag、type、library 這幾個條件，store 也沒有以標題或 DOI 查詢的入口。
+
+採 issue 的第 2 個選項：把第 1 步改成實際的參數，並寫明——
+
+- 查 DOI 靠 #637 的 `doiHits`：一看到命中就停下核對。
+- 查標題靠 `export-tables` 的 publications 表。
+
+第 1 個選項（新增以 DOI、標題查詢的入口）沒有做。
+
+## #644：`rule-prose-guards` 的第 1、2 項逐根跑
+
+這支守衛原本只掃 `plugin/`，所以 `plugins/akashic-discovery` 的散文不受第 1、2 項檢查：repo 專屬路徑不得以可跟隨的連結出現，提到時要在同一行揭露讀者可能取不到。
+
+- 新增 `--prose-only`：只跑第 1、2 項。第 3–6 項綁著 `plugin/` 專屬的內容，在別的根上沒有意義。
+- `run-guards.sh` 對 `plugin-roots` 列出的其他根逐一以這個旗標跑。根的清單同樣只取自 `plugin-roots`；`plugin/` 那次照舊跑六項。
+- 負控（`rule-prose-guards-mutations`）新增一格：在 discovery 根的副本加一句沒有揭露的 `.claude/rules/…`，恰好第 2 項變紅。注入前先確認副本本身是綠的。harness 現在是 15/15。
+
+---
+
+# 2026-09-27 回到預設建置系統：外部探針兩種佈局都認得，拔掉 native 釘子（#577）
+
+Xcode 27（2026-09-16）起，`swift build`／`swift test` 的預設建置系統從 native 改成 swiftbuild，而且沒有環境變數可以切回。`AkashicPropositionTests` 有三個外部探針測試，是以 `.xctest` 所在目錄反推 native 的佈局（`Modules/` 與往上兩層的 `checkouts/`），所以在 swiftbuild 下必紅。
+
+當時的中間項是把 native 釘在七處：pre-push、`ci.yml` 五處、`census-parity.yml` 一處。每處 build 之後都要把 `.build/debug` 手動指回 native 的產物目錄，因為守衛從那裡找 binary，而 swiftbuild 會把連結改指到別處。SwiftPM 已把 `--build-system native` 標為 deprecated，並預告會移除。
+
+## 改了什麼
+
+- **探針**：佈局判斷收進 `SwiftcProbe.layout(products:)`。
+  - 有 `Modules/` 就用它（native），沒有就用 products 目錄本身（swiftbuild 的 `.build/out/Products/Debug`）。
+  - `checkouts/Yams` 逐層往上找，不寫死層數。
+  - 存在斷言改查 `AkashicProposition.swiftmodule` 本身。
+- **pre-push、`ci.yml`、`census-parity.yml`**：拿掉 `--build-system native` 與手動重指 `.build/debug`／`.build/release` 的段落。預設建置系統建完會自己指好連結，所以這三處只核對 `.build/debug`（或 `.build/release`）解析到的目錄等於 `swift build --show-bin-path`，不等就中止——守衛不會跑到別次建置的 binary。
+- **`PrePushHookTests`**：
+  - 期望的呼叫改成不帶 `--build-system native`。
+  - 兩支驗「重指」的測試（`.build/debug` 是真目錄、是普通檔案）驗的是被拿掉的行為，刪掉。
+  - 「native 產物目錄不在就中止」改成 `testHookAbortsWhenDotBuildDebugIsNotThisBuildsProducts`：連結指向別處時 hook 非零結束、說明原因、不跑守衛。
+- **`TractatusInterfaceTests`**：對 `ci.yml` 的字串斷言改成不帶旗標的版本。
+
+## 量測
+
+- native 下 `AkashicPropositionTests` 121/0，swiftbuild 下 121/0。
+- 負控：四個檔換回舊版（寫死 native 佈局），在 swiftbuild 下紅 27 條斷言，全在三個探針裡。
+- swiftbuild 下 `.build/debug` 自動指向 `out/Products/Debug`，與 `swift build --show-bin-path` 一致；`akashic` 與 `akashic-guards` 都在裡面（2026-09-27 實測）。
+
+---
+
 # 2026-09-27 #543／#585／#573／#653 的 R1 verify 修正
 
 R1 verify 有 6 席，回報 40 條，其中 1 HIGH、12 MEDIUM。本輪修正如下：
@@ -281,6 +344,16 @@ R1 verify 有 6 席，回報 40 條，其中 1 HIGH、12 MEDIUM。本輪修正�
   - `akashic-merge-twins` skill 的合併步驟補上 `--library`。
 - **#653 的措辭**：先前寫「不閘的都可逆」，這句不成立——`--drop-author` 與 import-zotero 都不可逆。這兩個閘不閘、以及稽核怎麼抓到新的未閘寫入命令，一併記在 #658，交給使用者裁決。
 - `GitSpawnHygieneTests` 的封閉清單改成真的封閉：會 spawn git 卻沒登記的檔也會紅。另外補登記兩個檔。
+
+## push 時的 pre-push 抓到：只信 index 的 stat 快取，關掉 global config 也不夠
+
+`testGlobalGitconfigCannotMakeADirtyFileLookClean` 在主 repo 會過，在 pre-push 裡紅。原因是它的前提檢查：先用「只剝 `GIT_*`」的 git 跑一次，確認惡意 gitconfig 真的騙得過去。那一次 git 會順手刷新 index 的 stat 快取，把 dirty 檔的新 stat 記成乾淨。之後閘的 `git diff HEAD` 看 stat 對得上就不讀內容，於是判成乾淨。
+
+這不只是測試的問題：使用者只要曾在惡意的 `HOME` 設定下跑過一次 `git status`，index 就被污染了，關掉 global config 也救不回來。
+
+- **修法**：`filesNotSafelyRecoverable` 另外把工作樹內容 hash 成 blob（`git hash-object`，只套 repo 自己的 filter），與 `git ls-tree HEAD` 的 blob id 逐檔比對，結果與 `diff HEAD` 取聯集。子目錄 store 的路徑基準已實測一致：兩者都相對於 cwd。
+- **測試**：前提檢查改用 `git status`，它一定會刷新 index。dirty 檔的 mtime 往前調一小時，避開 git 的 racy-clean 重讀，讓 index 被污染成為必然條件，而不是時間戳的巧合。
+- **負控**：拿掉內容比對，5/5 紅；修好後 5/5 綠。相關的 481 支測試 0 失敗。
 
 ---
 
