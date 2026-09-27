@@ -9,6 +9,7 @@
 - [2026-09-27 `WritingSystem` 以 Unicode 名稱判定拉丁字母（#568）](2026-09-27-writing-system-latin-by-name)
 - [2026-09-27 repoint／demote 刪判定記錄之前要求 git 裡有副本；CLI 全列被刪的判定（#573）](2026-09-27-retired-verdicts-need-git)
 - [2026-09-27 `researcher_timeline` 加 `affiliation_kind`（#651）](2026-09-27-researcher-timeline-affiliation-kind)
+- [2026-09-27 `researcher` 表的現職隸屬分得開三態（#656）](2026-09-27-researcher-affiliation-current-kind)
 - [2026-09-27 多個 DOI 的匯出：第一個進 DOI，其餘進 addendum（#543）](2026-09-27-multi-doi-export)
 - [2026-09-27 `matchingKey` 在 scalar 上收斂空白（#574）](2026-09-27-matching-key-scalar-whitespace)
 - [2026-09-27 不可逆的命令要指名目標 store（#653、#650）](2026-09-27-irreversible-commands-gated)
