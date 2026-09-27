@@ -1,6 +1,6 @@
 # Changelog
 
-全部 101 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
+全部 104 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
 
 ---
 
@@ -97,7 +97,7 @@ R1 加的「先做 NFC」沒有量過就 commit 了。補量：live store 5,189 
 
 比照 #651，在 `researcher` 表最後加兩欄（`load.sql` 依位置灌表，新欄只能加在最後）：
 
-- `affiliation_current_kind`：`organization`（value 是機構 key 的顯示名，包含懸空的 key）或 `literal`（未歸戶）；沒有現職隸屬時是 NULL。
+- `affiliation_current_kind`：`organization`（此時 `affiliation_current` 是機構的 key 字串本身，不是機構名，包含懸空的 key）或 `literal`（未歸戶）；沒有現職隸屬時是 NULL。
 - `affiliation_current_id`：key 對得到機構時才有值（外鍵到 `organization`）。懸空的 key 與字面都是 NULL，要分兩者看 kind；不造 id，與懸空作者同一條理由。
 
 issue 的 Expected 把 id 列為「可能」。它正是 join 所需，所以一起加。
@@ -106,6 +106,12 @@ issue 的 Expected 把 id 列為「可能」。它正是 join 所需，所以一
 
 - 測試 `OrganizationTests.testAffiliationCurrentKindSeparatesLiteralFromDanglingKey` 涵蓋四種情形：已歸戶、字面、懸空的 key、沒有現職隸屬。負控（kind 一律回 literal）紅 2 條。
 - 真 binary 端到端：在 scratch store 上 `export-tables`，以 DuckDB（Python 模組 1.5.5）執行 `load.sql`，四種情形的兩欄都如預期，`affiliation_current_id` 能 join 回 `organization`。
+
+## R1 verify（5 席齊，0 HIGH、0 MEDIUM）
+
+- DDL 註解寫「value 是機構 key 的顯示名」，但 `researcher` 表沒有 `value` 欄。這句是從 #651 的註解搬過來的，而且對已歸戶的 key，實際印出的是 key 字串（`academia-sinica`），不是機構名。兩處一起改，避免同一個檔案裡出現兩種說法。
+- DDL 的測試原本只查欄名有沒有出現，改成驗兩欄的型別、外鍵與先後順序（Codex 席）。
+- 兩個既有缺口不在本張範圍，另開 issue：只有 attested 段落的人被標成 `retired`，而 `researcher_timeline` 沒有匯出 `attested`（#661）；懸空的隸屬 key 沒有任何面會報出來（#660）。
 
 ---
 
@@ -280,6 +286,59 @@ R1 把來源欄位寫進 MCP schema，等於正式邀請呼叫端送它們；核
 
 ---
 
+# 2026-09-27 非判定 reference 的重複看得見了（#582）
+
+#554 R25／R26 把三個寫入面的去重換成**位元組相等**（D69／D73），理由是「零資訊損失」的承諾是對 store 裡的位元組說的。三個寫入面：
+
+- `paginated` 冪等閘
+- `UpdatePerson` 的 references append-only
+- `AddOnlyEnrichment.applied`
+
+代價是只差 NFC／NFD 的兩筆 reference 都寫得進來。第 28 列那一族（重複的判定記錄）第一行就只看 verdict 欄位，所以這個狀態進得來、卻看不見。
+
+## 改了什麼
+
+`StoreHealth` 多一族 `duplicateReferences`，前綴是「重複的 reference」：
+
+- 條件：同一筆記錄裡有 ≥2 筆非判定 reference 彼此 canonical 相等。
+- 分組用逐段 NFC，和 Swift `String` 的 `==` 是同一個等價關係；位元組只用來數有幾種拼法。
+- 位元組不同的變體與位元組完全相同的重複都報，措辭分開：
+  - 前者是位元組相等的去重收下的；
+  - 後者工具面寫不出，是手改或舊 binary 寫的。
+- 掃描範圍：work、person、organization、venue 的 references。判定欄位留給第 28 列那一族，不重報。
+- warning 級；不設 per-record 上限（一組一則，屬於線性家族）。
+
+三個面都接上了：
+
+- CLI：`validate` 逐則印出，另印一行計數。
+- MCP：`akashic_doctor` 的 `recordIssues.duplicateReferences`，tool 描述同步更新。
+- App：側欄「記錄」Section 多一列。
+
+`ProvenanceReference.byteExactKey` 的站點列舉從九處改成十處，並寫明這一處問的正是「canonical 相等而位元組不同」。
+
+## 裁決
+
+`zero-instance-guards` 加第 35 列。2026-09-27 實測 live store：非判定 reference 90 筆、重複 0 組；新 binary 的 `validate` 對 live store 這一族 0 則。
+
+issue 另給了一個出口：「裁決變體是合法並存、不報」。沒有採用。並存的兩筆對同一件事說了兩次；倖存者只有其中一種拼法時，合併會被 `fieldsLostByMerging` 擋下，而那時才是第一次出聲，而且出在錯的操作上。
+
+## 測試
+
+`DuplicateReferenceScanTests` 涵蓋：
+
+- NFC／NFD 變體與位元組完全相同的重複都報，措辭分開；
+- 兩次不同的判定不報；
+- 判定欄位不重報。
+
+負控兩組：
+
+1. 分組鍵改回位元組鍵：紅。
+2. 拿掉判定欄位的排除：紅。
+
+真 binary 驗證：scratch store 走 issue 記載的可達路徑，對同一本刊以 NFC 與 NFD 兩種拼法各跑一次 `update-venue --paginated false`。`validate` 印出這一則 warning 與計數行，rc=0。
+
+---
+
 # 2026-09-27 建檔回報 DOI 命中、bootstrap 第 1 步照實寫、散文守衛逐根跑（#637、#638、#644）
 
 ## #637：`create-entry` 在 DOI 已在庫時具名回報
@@ -340,6 +399,47 @@ Xcode 27（2026-09-16）起，`swift build`／`swift test` 的預設建置系統
 - native 下 `AkashicPropositionTests` 121/0，swiftbuild 下 121/0。
 - 負控：四個檔換回舊版（寫死 native 佈局），在 swiftbuild 下紅 27 條斷言，全在三個探針裡。
 - swiftbuild 下 `.build/debug` 自動指向 `out/Products/Debug`，與 `swift build --show-bin-path` 一致；`akashic` 與 `akashic-guards` 都在裡面（2026-09-27 實測）。
+
+---
+
+# 2026-09-27 隸屬與上級機構的懸空 key 會出聲（#660）
+
+`crossRecordIssues` 對 work 的三種參照邊有懸空檢查（#579、#652），但指向 organization 的另外兩條邊沒有：
+
+- 第 7 條邊：`Person.profile.affiliations`（隸屬）
+- 第 8 條邊：`Organization.parents`（上級機構）
+
+這兩條邊的 `.key` 指向不存在的 organization 時，`akashic validate`、doctor、App 都不出聲。#656 R1 verify 的 DA 席用 scratch store 實測過：rc=0，沒有 warning。
+
+## 改了什麼
+
+`crossRecordIssues` 多兩種 warning，形狀比照第 33 列：
+
+- `隸屬 key「…」沒有對應的 organization 檔（N 位 person 引用，如 …）`
+- `上級機構 key「…」沒有對應的 organization 檔（N 個 organization 引用，如 …）`
+
+如果 key 本身不是合法的 StoreKey，訊息會另外說明它不可能對應任何記錄。
+
+literal 不報：未歸戶的隸屬與上級機構是誠實狀態。
+
+## 裁決
+
+`zero-instance-guards` 加第 34 列。2026-09-27 實測 live store：organization 13 筆、person 4,575 筆，懸空的隸屬 key 0 筆、懸空的上級機構 key 0 筆。
+
+列裡記下了為什麼第 33 列沒把這兩條邊一起補上：第 33 列照 work 的欄位窮舉，而指向同一個目標（organization）的另外兩條邊住在別的形狀上。
+
+## 測試
+
+`CrossRecordValidationTests.testDanglingAffiliationAndParentKeysAreWarnings` 涵蓋：
+
+- 懸空的隸屬與上級機構都被報出；
+- 非法 key 附上說明；
+- 存在的 org 不報；
+- literal 不報。
+
+負控兩組：分別拿掉兩個迴圈的記錄動作，測試各自變紅。
+
+真 binary 驗證：scratch store 加一條懸空隸屬，`validate` 印出這一則 warning，rc=0。
 
 ---
 
@@ -440,6 +540,54 @@ R1 verify 有 6 席，回報 40 條，其中 1 HIGH、12 MEDIUM。本輪修正�
 - **修法**：`filesNotSafelyRecoverable` 另外把工作樹內容 hash 成 blob（`git hash-object`，只套 repo 自己的 filter），與 `git ls-tree HEAD` 的 blob id 逐檔比對，結果與 `diff HEAD` 取聯集。子目錄 store 的路徑基準已實測一致：兩者都相對於 cwd。
 - **測試**：前提檢查改用 `git status`，它一定會刷新 index。dirty 檔的 mtime 往前調一小時，避開 git 的 racy-clean 重讀，讓 index 被污染成為必然條件，而不是時間戳的巧合。
 - **負控**：拿掉內容比對，5/5 紅；修好後 5/5 綠。相關的 481 支測試 0 失敗。
+
+---
+
+# 2026-09-27 只被觀測到的隸屬不再被讀成「已退休」或「進行中」（#661）
+
+一段只有 `attested` 觀測點的隸屬（有觀測時點，沒有 `end`，也不是 `ended-unknown`），在 `export-tables` 的兩張表裡說法互相矛盾：
+
+- `researcher.status` 寫 `retired`。因為這種段不算現職（`isOpen` 在 #70 的裁決），而程式把「不是現職」一律當成「已結束」。這就是 `Temporal.swift` 警告過的錯誤：把被看到過誤當成離開了。
+- `researcher_timeline` 沒有匯出 `attested`。那一列的 `valid_end` 和 `valid_end_unknown` 都是 NULL，照 DDL 的判準會被讀成進行中。
+
+## 改了什麼
+
+**`researcher.status` 多一個值 `undetermined`。**
+- 判定：沒有開放段，但至少有一段只被觀測到過。
+- 已結束的段加上只被觀測到的段，一樣是 `undetermined`：我們知道那個人某個時點在那裡，之後還在不在，資料說不出來。
+- 觀測點之外另有 `end` 的段，照舊算已結束。
+- 沒有隸屬資料時仍是 NULL，和 `undetermined` 分開：NULL 是沒資料，`undetermined` 是有資料但說不出來。
+
+**`researcher_timeline` 在最後加一欄 `valid_attested`。**
+- 內容是觀測點依序以 `;` 串接，沒有觀測點時是 NULL。
+- load.sql 依位置灌表，所以新欄放最後。
+
+**DDL 更新。**
+- 「進行中」的判準改成 `valid_end IS NULL AND valid_end_unknown IS NULL AND valid_attested IS NULL`。
+- `status` 的 CHECK 收 `undetermined`。
+- researcher 表「現況欄位可由 timeline 推出」的註解跟著改。
+- README 的 format 6 歷史列補一句新判準，因為那一行的 SQL 會被照抄。
+
+## 裁決
+
+`undetermined` 是新值，不是 NULL。理由：把「沒有資料」與「有資料但判不出」合成同一個 NULL，會讓兩種觀察在輸出上無法區分（`lossless-intake` 執行細節 3 的形狀）。這只影響匯出，不動 store，要改可以隨時改。
+
+## 測試
+
+`RelationalExportTests.testAttestedOnlyAffiliationIsUndeterminedAndTimelineCarriesTheObservation` 涵蓋三種人：
+- 只被觀測到；
+- 已結束的段加上只被觀測到的段；
+- 觀測點之外另有 end。
+
+同一個測試也檢查欄位順序、`;` 串接、CHECK 與判準字串。
+
+`OrganizationTests` 的欄位順序斷言改成看最後三欄。
+
+負控兩組：
+1. status 改回一律 `retired`：紅。
+2. `valid_attested` 改回永遠 NULL：紅。
+
+真 binary 驗證：scratch store 裡一個只被觀測到的人，`export-tables` 輸出 `undetermined` 與 `2019-05;2021`。以 DuckDB 1.5.5 跑 load.sql 灌表成功，新判準把那一段判為非進行中。
 
 ---
 
