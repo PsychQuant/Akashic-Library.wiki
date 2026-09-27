@@ -1,6 +1,6 @@
 # Changelog
 
-全部 104 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
+全部 105 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
 
 ---
 
@@ -302,9 +302,11 @@ R1 把來源欄位寫進 MCP schema，等於正式邀請呼叫端送它們；核
 
 - 條件：同一筆記錄裡有 ≥2 筆非判定 reference 彼此 canonical 相等。
 - 分組用逐段 NFC，和 Swift `String` 的 `==` 是同一個等價關係；位元組只用來數有幾種拼法。
-- 位元組不同的變體與位元組完全相同的重複都報，措辭分開：
+- 位元組不同的變體與位元組完全相同的重複都報，措辭分開；一組裡兩種都有時兩件事都說：
   - 前者是位元組相等的去重收下的；
-  - 後者工具面寫不出，是手改或舊 binary 寫的。
+  - 後者是同一個動作做了兩次（`dropAuthors`／`splitAuthors` 對 work 的 references 直接 append、不去重），或手改、舊 binary 寫的。初稿寫「工具面寫不出」，R1 verify DA 以真 binary 否掉。
+- 計數的單位是**組**：同一筆記錄可以有好幾組。`akashic_doctor` 的描述改成「各族是該族的訊息則數」。
+- 誠實邊界：只看 canonical 相等。只差 Cf 字元或只差 rests-on 順序的兩筆不報，它們在位元組相等的替換之前也不被 `==` 去重。
 - 掃描範圍：work、person、organization、venue 的 references。判定欄位留給第 28 列那一族，不重報。
 - warning 級；不設 per-record 上限（一組一則，屬於線性家族）。
 
@@ -314,7 +316,7 @@ R1 把來源欄位寫進 MCP schema，等於正式邀請呼叫端送它們；核
 - MCP：`akashic_doctor` 的 `recordIssues.duplicateReferences`，tool 描述同步更新。
 - App：側欄「記錄」Section 多一列。
 
-`ProvenanceReference.byteExactKey` 的站點列舉從九處改成十處，並寫明這一處問的正是「canonical 相等而位元組不同」。
+`ProvenanceReference.byteExactKey` 的站點列舉加上這一處，並寫明它問的正是「canonical 相等而位元組不同」。列舉的「九處」這個數字拿掉了：R1 verify 指出按項目、按展開的站點、按檔案各得一個數，機械的答案是 `ByteExactKeySiteInventoryTests` 的檔案清單。`mcp-cli-parity` 的 `validate` 列補上沒有上限的家族名單（先前就漏了三族）。
 
 ## 裁決
 
@@ -330,10 +332,13 @@ issue 另給了一個出口：「裁決變體是合法並存、不報」。沒�
 - 兩次不同的判定不報；
 - 判定欄位不重報。
 
-負控兩組：
+負控三組：
 
 1. 分組鍵改回位元組鍵：紅。
 2. 拿掉判定欄位的排除：紅。
+3. （R1 verify 後）拿掉「位元組完全相同」那一句：混合組的測試紅。
+
+R1 verify 後另補兩支測試：混合組（兩種情形都說、value 缺席時標點不黏）與 entry 上兩組（計數單位是組）。
 
 真 binary 驗證：scratch store 走 issue 記載的可達路徑，對同一本刊以 NFC 與 NFD 兩種拼法各跑一次 `update-venue --paginated false`。`validate` 印出這一則 warning 與計數行，rc=0。
 
@@ -440,6 +445,42 @@ literal 不報：未歸戶的隸屬與上級機構是誠實狀態。
 負控兩組：分別拿掉兩個迴圈的記錄動作，測試各自變紅。
 
 真 binary 驗證：scratch store 加一條懸空隸屬，`validate` 印出這一則 warning，rc=0。
+
+---
+
+# 2026-09-27 #660／#661／#582 R1 驗證的處置
+
+ensemble 六席全到（requirements、logic、security、regression、devil's advocate、Codex），共 32 則：0 HIGH、5 MEDIUM，其餘 LOW／INFO。
+
+## MEDIUM
+
+| 項 | 處置 |
+|---|---|
+| #661 改了 status 推導，`docs/store-format.md` §3 attested 第 2 條沒改（三席同指） | 第 2 條改寫：attested-only 段不算進行中，也不算已結束，status 是 `undetermined`；`died` 與 `status` 那一節補值域。DA 另指出舊條文本來就有兩種讀法——那是這次改寫的理由，不是反證 |
+| #582 訊息說「位元組完全相同的工具面寫不出」 | 為假：`dropAuthors`／`splitAuthors` 直接 append，同一個移除做兩次就寫得出。措辭改成「同一個動作做了兩次，或手改、舊 binary」，App 說明與第 35 列同步 |
+| #661 `attested: [""]` 讓兩張表又矛盾 | `valid_attested` 改成 JSON 陣列：`[""]` 是非空的一格，含 `;` 的觀測點也不再與兩個觀測點混在一起 |
+
+## LOW
+
+- #661 測試裡 `end + attested` 的 fixture 是 store 拒收的形狀（兩席同指）：換成可達的已結束段（有 end、ended-unknown）。
+- #661 同檔兩處註解還寫舊判準 `end IS NULL`：改成三欄皆 NULL。
+- #582 混合組只說「只差位元組」：一組裡兩種都有時兩件事都說；value 缺席時標點不再黏在一起。
+- #582 計數單位（組，不是記錄）與 doctor 描述不一致（兩席）：描述改成「各族是該族的訊息則數」，並補一支測試（entry 上兩組 → 2）。
+- #582 只差 Cf 字元、只差 rests-on 順序的兩筆不報：寫成誠實邊界（程式 doc、第 35 列、changelog）。
+- #582 `mcp-cli-parity` 的 `validate` 列沒有上限的家族名單漏了本族（兩席）：補上，連同先前就漏的三族。
+- #582 byteExactKey 站點列舉的「十處」找不到一種計法對得上：拿掉數字，改指 `ByteExactKeySiteInventoryTests`。
+- #660 第 34 列說指向 organization 的邊有三條：實為五條，另兩條（divergence 候選、verdict value）早有檢查；照改。
+- #660 程式註解與第 34 列說 researcher 表分得出懸空：對上級機構那一半為假；照改。
+
+## 另開 follow-up
+
+- #662：CSV 匯出不中和試算表公式與 bidi 字元（既有問題類別；`valid_attested` 改成 JSON 之後本欄不受影響）。
+- #663：CLI／MCP／App 把只被觀測到的隸屬說成「曾隸屬」，與匯出的 `undetermined` 對不上。
+
+## 不處置（INFO）
+
+- #661 混合情形一律 `undetermined`，即使同機構的已結束段涵蓋所有觀測點：刻意的保守裁決，changelog 已寫明。
+- #660 被 quarantine 的 organization 檔也會被報成「沒有對應的 organization 檔」：與 work 側（#579／#652）同形，不是回歸。
 
 ---
 
@@ -555,11 +596,12 @@ R1 verify 有 6 席，回報 40 條，其中 1 HIGH、12 MEDIUM。本輪修正�
 **`researcher.status` 多一個值 `undetermined`。**
 - 判定：沒有開放段，但至少有一段只被觀測到過。
 - 已結束的段加上只被觀測到的段，一樣是 `undetermined`：我們知道那個人某個時點在那裡，之後還在不在，資料說不出來。
-- 觀測點之外另有 `end` 的段，照舊算已結束。
+- 只有已結束的段（有 `end` 或 `ended-unknown`），照舊是 `retired`。（attested 與 end 並存是 store 拒收的矛盾，所以不是一種情形。）
 - 沒有隸屬資料時仍是 NULL，和 `undetermined` 分開：NULL 是沒資料，`undetermined` 是有資料但說不出來。
 
 **`researcher_timeline` 在最後加一欄 `valid_attested`。**
-- 內容是觀測點依序以 `;` 串接，沒有觀測點時是 NULL。
+- 內容是觀測點依序寫成 JSON 陣列（`["2019-05","2021"]`），沒有觀測點時是 NULL；以 `valid_attested::JSON` 取回。
+- R1 用過 `;` 串接，R1 verify 否掉：store 不驗觀測點的值域，`attested: [""]` 會串成空字串、被 DuckDB 讀成 NULL，那一段又成了進行中；含 `;` 的觀測點與兩個觀測點分不開。JSON 陣列兩者都無歧義，開頭固定是 `[`，也不會被試算表當成公式。
 - load.sql 依位置灌表，所以新欄放最後。
 
 **DDL 更新。**
@@ -567,6 +609,7 @@ R1 verify 有 6 席，回報 40 條，其中 1 HIGH、12 MEDIUM。本輪修正�
 - `status` 的 CHECK 收 `undetermined`。
 - researcher 表「現況欄位可由 timeline 推出」的註解跟著改。
 - README 的 format 6 歷史列補一句新判準，因為那一行的 SQL 會被照抄。
+- `docs/store-format.md` §3 attested 第 2 條改寫：attested-only 段不算進行中，也不算已結束；舊的「status 推導不採計」有兩種讀法，其中一種正是 `retired` 的來源（R1 verify 三席同指）。`died` 與 `status` 那一節補上值域。
 
 ## 裁決
 
@@ -579,15 +622,16 @@ R1 verify 有 6 席，回報 40 條，其中 1 HIGH、12 MEDIUM。本輪修正�
 - 已結束的段加上只被觀測到的段；
 - 觀測點之外另有 end。
 
-同一個測試也檢查欄位順序、`;` 串接、CHECK 與判準字串。
+同一個測試也檢查欄位順序、JSON 陣列（含 `[""]` 與含 `;` 的觀測點）、CHECK 與判準字串。
 
 `OrganizationTests` 的欄位順序斷言改成看最後三欄。
 
-負控兩組：
+負控三組：
 1. status 改回一律 `retired`：紅。
 2. `valid_attested` 改回永遠 NULL：紅。
+3. （R1 verify 後）`valid_attested` 改回 `;` 串接：紅。
 
-真 binary 驗證：scratch store 裡一個只被觀測到的人，`export-tables` 輸出 `undetermined` 與 `2019-05;2021`。以 DuckDB 1.5.5 跑 load.sql 灌表成功，新判準把那一段判為非進行中。
+真 binary 驗證：scratch store 裡一個只被觀測到的人，`export-tables` 輸出 `undetermined` 與觀測點（R1 當時是 `;` 串接，R1 verify 後改成 JSON 陣列）。以 DuckDB 1.5.5 跑 load.sql 灌表成功，新判準把那一段判為非進行中。
 
 ---
 
