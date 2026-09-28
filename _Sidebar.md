@@ -5,6 +5,9 @@
 
 **2026-09**
 
+- [2026-09-28 #647／#569 的 R4 verify 修正（本批最後一輪）](2026-09-28-batch9-r4-verify)
+- [2026-09-28 #569／#647 的 R3 verify 修正](2026-09-28-batch9-r3-verify)
+- [2026-09-28 #569／#647／#588 的 R2 verify 修正](2026-09-28-batch9-r2-verify)
 - [2026-09-28 #569／#647／#570／#588 的 R1 verify 修正](2026-09-28-batch9-r1-verify)
 - [2026-09-27 `zero-instance-guards` 第 21 列重量（#571）](2026-09-27-zero-instance-row-21-remeasured)
 - [2026-09-27 `WritingSystem` 以 Unicode 名稱判定拉丁字母（#568）](2026-09-27-writing-system-latin-by-name)

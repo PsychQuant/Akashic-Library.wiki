@@ -1,6 +1,168 @@
 # Changelog
 
-全部 110 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
+全部 113 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
+
+---
+
+# 2026-09-28 #647／#569 的 R4 verify 修正（本批最後一輪）
+
+R4 只審 R3 的修正 commit（`2c1fa576`），六席回報 27 條：1 HIGH、2 MEDIUM，其餘 LOW／INFO。這是先前預告的停損輪：修掉這一輪的 HIGH 與 MEDIUM 之後停止，不再跑 R5，交給使用者決定。
+
+## #647 反方向的矛盾對（HIGH，DA 真 binary）
+
+R3 封住了「先否決、後確認」這個方向。反方向還開著：先 `--judge` 確認 `{Sinica}`，再 `--reject` 同一 work 的 `{SINICA}`，全程只用工具，也會寫出 confirmed＋rejected 的矛盾對，而且處置沒有工具面（#486）。reject 腿從來不檢查被判的 org 是否已確認同一配對。這是既有缺陷，不是 R3 引入的；DA 另外指出，同一個 literal 出現在兩個作者位時，連原始相等的拼法都能走到這一步。
+
+現在兩條 reject 路徑都檢查，以正規化鍵比對（`OrgResolver.confirmedPairingsNormalized`）；那個 org 已確認過同一配對時，該筆略過並具名：
+- MCP 的逐 id reject，略過的列在 `skippedConfirmed`；
+- CLI 的篩選式 `--reject`，略過的逐筆印出，成功筆數扣掉它們（先前會報「否決 2 筆」而實際只寫一筆）。
+
+這與 judge 腿「略過已否決的配對」對稱。**列表不做抑制**：抑制已確認配對的其他拼法，會讓那些作者位永遠歸戶不了。
+
+## #569 變體選擇子退回逃脫（MEDIUM，logic、security 兩席真 binary）
+
+R3 讓 CLI 檔案出口無條件保留變體選擇子。一串 VS17–256 接在 ASCII 後面時，每個字元可以夾帶一個位元組，這是已知的隱藏文字通道，容量遠大於 SHY。本 repo 的 skill 又會經 Bash 把 CLI stdout 讀進 LLM context，所以「CLI stdout 的下游是 TeX 或終端」這個前提不完全成立。
+
+只放行「接在對應基底後面的單一選擇子」需要判斷脈絡，而 live store 零實例，所以先退回逃脫。代價是 IVS 在檔案出口有損，這是記錄下來的取捨，等第一個實例出現再重開；CGJ、WJ、ZWSP 與 `rendersBlank` 同屬這個取捨。扣掉的四類（Zs、SHY、私用區、ZWJ／ZWNJ）都是低容量或具正字法意義的字元；高容量的通道（TAG、VS、ZWSP）照逃。
+
+## 範圍內的 LOW
+
+- `OrgResolver.normalizedRejection` 與既有的 `ResolutionLedger.statePairing` 是同一個函式，改成呼叫後者，定義只留一份。
+- R3 把新函式插進 `resolve` 的 doc comment 中間，`resolve` 因此失去 doc；已移回原位。
+- `documentSafe` 的 `forLLM` 改成必填。預設 false 會讓日後回到 LLM 的呼叫端默默拿到較寬的集合；兩個 CLI 出口改為顯式傳 false。
+- 三份描述（CLI `--judge` help、MCP `judge`、parity 列）寫明：「已否決而略過」只發生在歧義條目；候選列上已否決配對的其他拼法不再列出，拿它的 id 是輸入錯。
+- MCP `reject` 的描述與 CLI `--reject` 的 help 補上 `skippedConfirmed` 與略過。
+- 測試改名為 `testLLMDocumentExitsEscapeTypographyAndGraphMLStaysValidXML`：它現在斷言的是 MCP 出口會逃脫。
+- DocumentSafe.swift 的 header 補上「變體選擇子不在扣除之列」。
+
+## 測試
+
+新增：
+- `OrgJudgeLegTests.testRejectingAVariantOfAConfirmedPairingIsSkipped`
+- `OrgJudgeLegTests.testJudgeSkipsARejectedPairingThroughACaseVariant`：走歧義條目，覆蓋 R3 新加、卻沒有任何測試走到的正規化略過分支（Codex）。
+
+CLI 出口測試加上一串 VS17–256 必須逃脫的斷言。負控三組全紅：拿掉 reject 腿的略過、恢復 VS 豁免、judge 略過改回原始比對。
+
+## 記錄、不改（交給使用者）
+
+- **否決正規化有三個站點，負控只測到 work 作者位那一個**；person 隸屬與上級機構兩站點改回原始比對時，測試照樣全綠（DA、Codex）。三處呼叫同一個 helper。
+- `testDestinationChecksRunBeforeAnyWrite` 的釘住條件帶一個 `|| contains("ck2020.yaml")` 的析取，比應有的寬。
+- MCP 的 bib 改用 LLM 集合之後，如果 LLM 替人把 bib 寫成檔，會帶著有損的 `U+XXXX` 標記。要保真的 .bib，請走 CLI `export-bib --output`。
+- 檔案出口保留 Zs、SHY、私用區，是從「文件的正當內容」推出來的裁決，不是使用者裁決；它與 ZWJ／ZWNJ 的類推同樣待使用者確認。
+- 補充私用區（U+F0000–10FFFD）在檔案出口保留，容量論證與 VS 相同（security）；live store 零實例。
+
+---
+
+# 2026-09-28 #569／#647 的 R3 verify 修正
+
+R3 只審 R2 的修正 commit（`15fd2ba7`），六席回報 28 條：1 HIGH、4 MEDIUM，其餘 LOW／INFO。
+
+## #647 否決比對的正規化（HIGH，DA 真 binary；logic 另一席同指）
+
+organization 族的否決抑制原本以 `ResolutionPairing` 的合成 `Hashable` 比原始 literal，出現在三處：person 隸屬、上級機構、work 團體作者位。R2 為 judge 腿新加的略過也照抄了這種比法。合成 `Hashable` 只折 canonical equivalence，不折大小寫、空白、連字號家族、Cf。DA 的重現全程走工具，每一步都是合法操作：
+
+1. 一筆 work 的作者位是 `{Sinica}` 與 `{SINICA}`。
+2. `--reject` 寫入時以正規化鍵去重，只留下一筆 rejected。
+3. `{SINICA}` 照樣被提名。
+4. `--apply` 或 `--judge` 寫下 confirmed。
+5. `validate` 報出矛盾對。
+
+person 側的 `rejectedNorm`（R1-fix I1）與 venue 側（R12）早就以 `matchingKey` 比對，org 族是唯一的例外。現在 `OrgResolver.normalizedRejection` 把 literal 換成 `matchingKey`，三處抑制與 judge 腿的略過都用它，與矛盾掃描的 `verdictPairingKey` 同一套正規化。
+
+這個缺陷早於本批（#304／#643 就有），R2 把它照抄進新的略過，所以一併修。
+
+## #569 文件出口分成兩個集合（MEDIUM，security）
+
+R2 扣掉 Zs、SHY、私用區的理由是「下游是 TeX／XML，`U+XXXX` 標記解不回來」。這個前提只對**檔案與終端**的出口成立。`documentSafe` 同時是 MCP `akashic_export`（bib）與 `akashic_graph` 的消毒，而它們回到 LLM context：LLM 讀得懂 `U+00AD`，SHY 與補充私用區在那裡卻是零寬或不渲染的隱藏通道。
+
+現在分成兩個出口：
+- `documentSafe(_:forLLM:)` 在 MCP 的兩個出口傳 `true`，改用 `escapesInLLMDocument`，也就是人可讀輸出的集合加上 noncharacter；
+- CLI `export-bib`／`graph` 的 stdout 維持 `escapesInDocument`。
+
+R2 把 R1 那支測試的 SHY 斷言翻成「保留」，當時就把這條路打開了；現在翻回「逃脫」，檔案出口的保留由 CLI 那支釘住。
+
+## #569 變體選擇子在檔案出口保留（MEDIUM，regression）
+
+VS1–16、VS17–256（含 CJK IVS 與蒙古文 FVS）是字形選擇，也是造字的標準化後繼。R2 扣掉了私用區卻不扣它們，說不通；現在 `escapesInDocument` 也扣掉它們。DA 量過：live store 沒有任何變體選擇子。
+
+## 文件
+
+- CLI `--judge` 的 help 補上 `verdictNotRecorded`、略過否決、整批先驗。R2 只改了 MCP 描述，兩面曾經分岔。
+- `mcp-cli-parity` 的 resolve-organizations 列補上否決略過、`verdictNotRecorded` 與整批先驗。
+- `escapingInvisibleScalars` 的 doc 補完（R2 只改了一半，仍寫 BRAILLE PATTERN BLANK）。
+- `rendersBlank` 的 doc 裡「命中約 90 個」改成重量後的 82。
+- README 的消毒器表寫明 MCP 出口用 `forLLM: true`、檔案出口扣掉哪幾類，以及 noncharacter 的加項。
+- noncharacter 的註解更正：XML 1.0 只排除 U+FFFE／U+FFFF；其餘 noncharacter 是依 Unicode「不得交換」一併逃脫。
+- R2 changelog 的字元計數把全庫合計寫成只在 work 裡：work 內是 NBSP ×6、SHY ×3，另外 3 筆 person 帶 NBSP ×6、SHY ×2。
+
+## 測試
+
+- 新增 `OrgJudgeLegTests.testRejectionSuppressesCaseVariantsOfTheSameLiteral`。
+- `testDocumentExitsKeepTypographicContentAndStayValidXML` 改成斷言 MCP 出口會逃脫。
+- CLI 那支改成釘住 IVS 與私用區逐位元組保留。
+- `testDestinationChecksRunBeforeAnyWrite` 釘住拒絕來自目的檔檢查，不再接受任意 throw。
+
+負控三組（否決比對改回原始 literal、MCP 出口改回檔案集合、拿掉變體選擇子的豁免）全紅。
+
+## 記錄、不改
+
+- `--reject` 對同一配對的兩個拼法報「否決 2 筆」，實際只寫一筆（寫入以正規化鍵去重）。報告的計數與寫入不一致，但沒有資料錯誤。
+- `issnRemoved` 對一併刪除的 provenance 只給筆數，不逐筆列出內容。git 的移除前副本有全文。
+- mermaid 的節點 id 可能帶 `U+XXXX` 標記（含 `+`，R1 起；security 席 LOW）。本輪沒有驗證它對 mermaid 解析的影響，記在這裡。
+
+---
+
+# 2026-09-28 #569／#647／#588 的 R2 verify 修正
+
+R2 只審 R1 的兩個修正 commit（`32be9f9a`、`a44ea26f`），六席回報 27 條：3 HIGH、8 MEDIUM，其餘 LOW／INFO。兩條 HIGH 是 R1 的修正自己造成的回歸。
+
+## #569 文件出口：R1 把正當內容改寫成字面標記（HIGH，三席同指）
+
+R1 讓 `documentSafe` 改接 `escapesInDisplay`，這個集合含非 U+0020 的空白、SHY 與私用區。`export-bib` 的預設 stdout（`> refs.bib`、`| pbcopy`）與 `graph` 因此把 NBSP、thin space、U+3000、SHY、造字改寫成字面的 `U+00A0`。這個標記有損，沒有任何 .bib、TeX 或 XML 消費端解得回來。live store 有 16 筆 work 帶著這些字元（work 內 U+2009 ×27、U+2002 ×23、U+00A0 ×6、U+00AD ×3；另有 3 筆 person 帶 NBSP ×6、SHY ×2——R3 verify 重量更正：原先把全庫合計寫成只在 work）。#569 之前的 `documentSafe` 本來不動它們；人可讀輸出逃脫它們是使用者的裁決，文件出口不在那個裁決裡。
+
+新的 `UnsafeToEmitScalar.escapesInDocument` 從輸出閘的性質扣掉文件的正當內容：
+- 非 U+0020 的 Zs；
+- SHY；
+- 私用區；
+- ZWJ／ZWNJ。
+
+另外加上 noncharacter：DA 發現 U+FFFF 原樣通過 graphml 就不是合法 XML。這個問題不是 R1 引入的，舊列舉同樣漏掉；但 R1 重寫了這個函式，就一併處理。TAG 字元、ZWSP、bidi、C0／C1 照舊逃脫。CSL-JSON 走 `documentSafeJSON`，以 JSON 自己的 `\uXXXX` 逃脫，無損，所以不受影響。
+
+ZWJ／ZWNJ 在文件出口保留是**比照**人可讀輸出的裁決所做的類推，不是使用者裁決本身。`akashic_export` 的 bib 與 `akashic_graph` 回到 LLM context，零寬 joiner 串是已記錄的殘餘風險（security、requirements 兩席指出，兩條都是 INFO）。
+
+## #647 預驗漏了 #631 的目的檔檢查（HIGH，DA 真 binary 重現）
+
+`write*` 在內容閘之後還跑 `personWritePlan`、`entryWritePlan`、`assertEntitiesDestination`。R1 的預驗只補了內容閘。DA 的重現：legacy 佈局、未 commit 的 entry 讓 person 先落盤，之後才被拒。現在預驗三種記錄都跑目的檔檢查，形狀同 venue 路徑的先例。
+
+另外兩條：
+- **判給已否決這個配對的 org**（MEDIUM，DA）：歧義條目的 orgKeys 不過濾否決，所以照寫會留下 confirmed＋rejected 的矛盾對，而回報是乾淨的 judged。現在這一筆略過並具名；翻轉判定不是這條腿的事。
+- **`verdictNotRecorded` 依實際原因選訊息**（MEDIUM，三席）：R1 依 store format 選訊息，format 8–18 的 store 遇到「同配對、理由不同」時，會被錯誤地叫去升 format。
+
+## #588
+
+- 兩面的工具描述補上 `field: issn` provenance 會一併刪除、`referencesRemoved` 回報筆數、理由要留在 git 得自己寫進 commit message（MEDIUM，兩席）。
+- changelog 的下一條仍寫「理由只剩 git 這一份副本」，已改掉（MEDIUM，兩席）。
+- `two-kinds-of-edits` 的逆操作說明補上一句：`--add-issn` 只加回號，被刪的 provenance 要從 git 的移除前副本取回。
+
+## 文件
+
+- `rendersBlank` 的 doc 寫成是機械掃描的結果，但照它自己寫的判準重跑會命中約 90 個碼位。現在寫明「掃描之後，人工只收參考字形是空白的」，並列出沒收的幾類；U+303F 判定不確定，記在 doc 裡。
+- `NameIdentity` 與 `escapingInvisibleScalars` 的 doc 不再只寫 U+2800。
+- README 的消毒器表更正：CSL-JSON 不走 `documentSafe`；另補上文件出口不逃脫哪幾類。
+- MCP `judge` 的描述補上略過否決、`verdictNotRecorded`、整批先驗。
+
+## 查過、不改
+
+- Codex P2「理由在逃脫膨脹後仍會被截斷」不成立。`displaySafe` 的逃脫支以**輸入** scalar 計預算（#554 R32 D84），而 4,096 位元組的理由至多 4,096 個 scalar，`max: maxStatementBytes` 不會截到它。這條 Codex 沒有以真 binary 重現。
+
+## 測試
+
+新增：
+- `ExportBoundaryTests.testDocumentExitsKeepTypographicContentAndStayValidXML`
+- `ExportBoundaryTests.testCLIStdoutKeepsTypographicContent`
+- `OrgJudgeLegTests.testJudgingToAnOrganizationThatRejectedThePairingIsSkipped`
+- `OrgJudgeLegTests.testDestinationChecksRunBeforeAnyWrite`
+
+R1 那支文件出口測試裡「SHY 被逃脫」的斷言改成「SHY 保留」。比對用 `range(of:options: .literal)`：它比 UTF-16，不比 grapheme。負控五組全紅。
 
 ---
 
@@ -367,7 +529,7 @@ ISSN 的 mod-11 檢查碼擋得住亂碼，擋不住**合法但屬於姊妹刊�
 **移除面，兩面同契約**：CLI `update-venue --remove-issn <issn>=理由`，MCP `akashic_update_venue` 的 `remove_issn`，同走 `updateVenue`。
 
 - 理由必填，只進報告（`issnRemoved`），不寫進 store。這是使用者 2026-09-27 對三個移除面（#572／#586／#588）的裁決（原話「只進報告與 git 歷史」）。git 保存的是**移除前的檔**；理由要留在 git，得由操作者寫進後續的 commit message，工具不代寫——R1 verify 指出這一行初稿寫成「理由進 git 歷史」是過度宣稱。
-- 因為理由與被移除的號只剩 git 這一份副本，移除前要求那筆 venue 檔已 commit、沒有未提交修改。這道閘沿用 #573 的 `assertRetiredVerdictsRecoverable`，一般化成 `assertRecordsRecoverable`（#573 的呼叫改為呼叫它，行為不變）。
+- 被移除的號（以及 R1 起一併刪除的 `field: issn` provenance）只剩 git 裡移除前的那一份副本，所以移除前要求那筆 venue 檔已 commit、沒有未提交修改；理由不在那份副本裡（見上一條）。這道閘沿用 #573 的 `assertRetiredVerdictsRecoverable`，一般化成 `assertRecordsRecoverable`（#573 的呼叫改為呼叫它，行為不變）。
 - 整批拒絕、零寫入的情形：缺 `=`、號不合法、理由空白或超過 4,096 位元組、同一個號在一次呼叫裡重複、這本刊沒有這個號、同一個號同時在 `add_issn` 與 `remove_issn`。
 - 逆操作是 `--add-issn` 加回來。
 
