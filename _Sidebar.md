@@ -5,6 +5,7 @@
 
 **2026-09**
 
+- [2026-09-28 #569／#647／#570／#588 的 R1 verify 修正](2026-09-28-batch9-r1-verify)
 - [2026-09-27 `zero-instance-guards` 第 21 列重量（#571）](2026-09-27-zero-instance-row-21-remeasured)
 - [2026-09-27 `WritingSystem` 以 Unicode 名稱判定拉丁字母（#568）](2026-09-27-writing-system-latin-by-name)
 - [2026-09-27 venue 名字內容的不變式寫進 spec（#570）](2026-09-27-venue-name-wellformedness-spec)
