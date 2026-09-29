@@ -1,6 +1,6 @@
 # Changelog
 
-全部 150 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
+全部 153 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
 
 ---
 
@@ -29,6 +29,74 @@
 - 被多筆宣稱的來源，本趟連 orphan 標記的清除也不做（整個條目略過）；Zotero 端刪除時各筆的 orphan 標記照舊逐來源標上——那是關於來源的事實，不是路由選擇。
 - 沒記 `library_id` 的舊檔與某個 library 的來源同裸 key 時不算多筆宣稱（歸屬不明，不是確定的重複），跨記錄檢查不報；匯入端照 #607 的規則不認領。
 - 活著的 Zotero 來源沒有移除面：「其中一筆記錯了」的處置目前只能手改 YAML。
+
+---
+
+# 2026-09-29 活著的 Zotero 來源有了移除面；沒記 library_id 的附加來源出聲；多筆宣稱的來源復原時 orphan 標記照清（#680、#679、#682）
+
+三張 issue 都出自 #610（同一個 Zotero 來源被多筆 entry 宣稱）的 b11b 驗證：#610 讓「宣稱者的重複」被說出來，卻把處置留成「手改 YAML」，並留下兩個沒被檢查的邊角。
+
+## #682：多筆宣稱的來源，Zotero 端復原時 orphan 標記照常清除
+
+**問題**：被兩筆以上 entry 宣稱的來源，#610 讓匯入在路由前就 `continue`，連 orphan 標記的清除也一起略過。Zotero 端之後復原那個 item，兩筆的 `orphanedAt` 都還在，App 的 Orphans 頁把它們列成「已刪除」，而那一頁的動作是破壞性的（移到垃圾桶、脫鉤）。歧義只出現在跨記錄 warning，App 看不到。
+
+**裁決**（整合者代裁，使用者可翻，見「代裁」）：orphan 標記說的是「Zotero 那個 item 在不在」，判它不需要先判定哪一筆是正主。所以匯入端**書目欄位與 version／hash 照舊不動**，但各宣稱者身上這個來源的標記照清。issue 給的另一個出路（Orphans 清單標歧義、停用破壞性動作）沒採：那是把一個可以直接算出來的事實留給人的手。
+
+**改了什麼**：
+- `ZoteroImporter.run`：多筆宣稱的分支（composite 與 legacy 的 `?:<key>` 桶）呼叫 `clearOrphanMarks`。宣稱者身上的來源由 `ZoteroSourceClaims.claims(of:)` 找（宣稱者的定義仍只有一處）；沒有標記就不寫；清掉的主來源進 `orphanCleared`、附加來源進 `secondarySourceRestored`（與 #605 的既有分工同一條）；`ambiguousSourceClaims` 照舊列出。
+- 舊檔那一桶只在歸屬沒有爭議（沒有別的 library 持有同一個裸 key）時才清，與單一舊檔的認領同一條件。
+- `ZoteroSourceClaims` 新增 `sources(of:)`（一筆 entry 的全部來源，含沒記 library_id 的附加來源）與 `claims(of:)`（其中算宣稱的），`claimants` 改由 `claims(of:)` 組出。
+- CLI 標題行、MCP 描述、`docs/store-format.md` §2.5.3、`mcp-cli-parity` 的 `akashic_import_zotero` 列同步。
+
+**反方向（多筆宣稱而 Zotero 端刪了 item）**：照實作現況，各宣稱者**都會**被標——orphan 偵測迴圈逐筆看每一筆自己的來源，完全不看宣稱者的數量。這一半沒有缺口，只是先前沒有測試釘住；現在 pin 在 `testRestoredItemClearsOrphanMarksOnEveryClaimant…` 的前半（`gone.orphaned` 兩筆都在）。
+
+## #679：沒記 library_id 的附加來源，validate 報 warning
+
+**問題**：附加來源沒記 `library_id` 時，`secondaryByComposite`、`claimedLibrariesByBareKey`、`ZoteroSourceClaims.claimants` 都略過它，所以再匯入時同一個 Zotero 條目會另建一筆 twin；decode 接受、`Entry.validate()` 不檢查。`ZoteroSourceClaims` 的註解說這個形狀「由合併閘保證」不會出現——合併閘只保證**合併**不會把被併者的這種來源新收成附加來源，管不到手改與舊檔。
+
+**改了什麼**：
+- `Entry.validate()` 對它報 **warning**（不 decode 拒收——拒收會讓既有的檔整個被隔離）：每筆 entry 一則、至多列 5 個來源鍵（`?:<zotero_key>`，也是 #680 的定位鍵）、超過說總數；訊息說出後果（再匯入會另建 twin）與兩條出路（補真正的 `library_id`、或用 #680 的面移除）。來源鍵經 `displaySafeInvisible`。
+- `ZoteroSourceClaims` 與 `ZoteroImporter` 的註解不再說「由合併閘保證」，照實說。`docs/store-format.md` §2.5.3 加一條。
+- 警告說的後果用行為釘住（`AdditionalSourceWithoutLibraryReimportTests`：再匯入確實另建一筆），警告與行為不會分岔。
+- 2026-09-29 唯讀量測 live store：work 2,569、主來源 532（沒記 library_id 0）、附加來源 3（沒記 library_id 0）、被 ≥2 筆宣稱的來源 0——零實例。`zero-instance-guards` 的一列見整合者報告（不在本次改動裡加）。
+
+## #680：`update-entry --remove-zotero-source`（MCP `remove_zotero_sources`）
+
+**問題**：活著的 Zotero 來源（主來源或附加來源）沒有移除面。#610 對「其中一筆記錯了」的處置、#679 對「沒記 library_id」的出路，都只能手改 YAML（`replace-endnote-and-zotero` 第 4 條）；App 的裁決台只處理已在 Zotero 端刪除的來源。
+
+**放在哪**：`update-entry` 的第三條腿（不新增工具，MCP 工具數不變）。名字刻意帶 `zotero`：`--add-source` 寫的是 `akashic.sources` 的副本 digest，`--remove-zotero-source` 不是它的逆操作（那個由 #677 追蹤）。
+
+**契約**（移除面一族，使用者 2026-09-27 裁決）：`<來源鍵>=理由`；理由必填、至多 4,096 位元組、只進報告（`zoteroSourceRemovals`，全文）、不寫進 store、不改 store format；實跑要求 work 檔已 commit、乾淨（`assertRecordsRecoverable`）；預設乾跑，乾跑不需要 git。來源鍵是跨記錄警告與 `ambiguousSourceClaims` 用的同一種：`<library_id>:<zotero_key>`，沒記 library_id 的是 `?:<zotero_key>`；`05:K` 與 `5:K` 同一個來源。每個來源鍵都要在這筆 work 命中，否則整批拒絕、零寫入（訊息列出這筆現有的來源）；同來源兩次、形狀錯、理由空白或過長、一次超過 200 個同樣整批拒絕。三條腿兩兩不組合。
+
+**移除主來源而附加來源仍在**：附加來源**不升格**（升格會把書目欄位的改寫權交給另一個 library，與 App 的「與 Zotero 脫鉤」同一條既有裁決），沒有主來源、只有附加來源是合法狀態；連結狀態照 `Entry.zoteroLinkState` 的既有定義具名（`zoteroLinkState.before／after`，那個定義沒動）；`primaryRemovedNote` 說明。同一筆 work 的主來源與附加來源恰好同一個來源時兩處都拿掉。
+
+**跨面**：CLI `--remove-zotero-source`、MCP `remove_zotero_sources`（兩面同一個 `AkashicService.updateEntry`，同一個 payload）；`mcp-cli-parity` 的 `akashic_update_entry` 列、`two-kinds-of-edits` 加一列（AI 欄）、`WriteGateRulings` 的 `update-entry` 格（整個命令一格，第三條腿不新增格，註解更新）。跨記錄 warning（#610）與 #679 的 warning 的出路都改指這條腿，並給出可貼上的定位鍵。`docs/store-format.md` §2.5.3 與 `EntryUpdate.swift` 檔頭同步。MCP `tools/list` 44,712 bytes（預算 49,000）。
+
+## 測試與負控
+
+新增 28 支測試函式：`ZoteroSourceRoutingTests` 5（#682：兩筆主來源、主＋附加、legacy、legacy 歸屬有爭議保留標記、沒標記不寫檔）；`AdditionalSourceWithoutLibraryTests` 7（#679：warning 內容、不誤傷、上限、消毒、`perRecordIssues`、宣稱者定義、再匯入後果）；`EntryZoteroSourceRemovalTests` 13（#680 服務層）；`ZoteroSourceRemovalReimportTests` 1（`reimportNote` 說的後果）；`UpdateEntryCLITests` 2、`ServiceArgvExitCodeTests` 5 個斷言、`StdioE2ETests` 的 dispatch 斷言（真 binary）。另修 `ZoteroSourceRoutingTests` 兩處舊斷言（出路改指移除面）。
+
+**先紅後綠**：#682 的 3 支在實作前紅（「沒標記不寫檔」先就綠——它釘的是不得順手改寫檔案；「legacy 歸屬有爭議保留標記」實作後才補）；#679 的 4 支在實作前紅（「不誤傷」與「再匯入後果」先就綠——後者釘的是既有行為，警告要說的後果本來就是真的）；#680 在實作前編譯失敗（簽章不存在）。
+
+**負控**（反向編輯、`cmp` 確認還原，全部轉紅）：
+- #682：多筆宣稱分支不呼叫清除 → 2 支紅；legacy 分支不呼叫 → 1 支紅；legacy 不看「別的 library 持有」 → 1 支紅；清除略過附加來源 → 1 支紅。
+- #679：報告 library_id 有的那些 → 5 支紅；不設 5 個的上限 → 1 支紅；來源鍵不消毒 → 1 支紅；severity 改 error → 1 支紅。
+- #680：移除主來源時升格附加來源 → 2 支紅；同筆的主＋附加只拿一處 → 1 支紅；拿掉 git 閘 → 1 支紅；乾跑也過閘 → 2 支紅；拿掉「來源不在這筆」的檢查 → 2 支紅；連結狀態的 after 用 before → 2 支紅；`reimportNote` 一律出現 → 1 支紅；來源鍵不驗 ASCII 數字 → 1 支紅（輸入測試逐項釘「為什麼被拒」的訊息片段，形狀錯不能靠「這筆沒有」兜住）。
+
+## 誠實邊界
+
+- **移除之後再匯入會另建一筆**：被移除的來源若在 Zotero 端仍有那個條目，下一次 `import-zotero` 會為它新建一筆 entry。本面不做「移到另一筆 work」；要讓它落在另一筆上，那筆要先宣稱這個來源（攣生合併，或手改 YAML）。報告的 `reimportNote` 說出來。
+- **沒有具名逆操作**：被移除的來源只在 git 的移除前副本與報告裡；重新匯入不會接回這一筆。
+- **legacy 桶的 orphan 標記只在歸屬沒有爭議時才清**：別的 library 持有同一個裸 key 時保守留著（清錯的代價是 Orphans 頁少列一筆真的已刪除的）；那是 #607 對舊檔的既有立場，不是本次新增的限制。
+- **警告只在讀取面出聲**：#679 的 warning 是 per-record warning，`validate` exit 仍 0（「掃得到」不「叫醒」，同 #464 一族）。
+- **`zero-instance-guards` 一列沒有加**（多個 agent 會撞列號）：情形／裁決／理由／量測腳本在整合者報告。
+
+## 代裁（使用者可翻）
+
+1. **#682 採「匯入端仍清標記」而非「Orphans 清單標歧義並停用破壞性動作」**：理由見上；翻的方式是把 `clearOrphanMarks` 的兩處呼叫拿掉，並在 App 的 Orphans 清單加歧義標示。
+2. **移除主來源時附加來源不升格**：沿用 App 的「與 Zotero 脫鉤」既有裁決，沒有另問使用者。
+3. **`--remove-zotero-source` 放在 `update-entry` 的第三條腿**，而非獨立命令或 `library` 一族：brief 的優先建議；代價是 `update-entry` 一個命令承載三種不同的判定與落地，三條腿靠「兩兩不組合」隔開。
+4. **來源鍵重用 `ZoteroSourceClaims.key` 的形**（含 `?:`），而非另立定位語法：這是移除面能處理 #679（沒記 library_id 的附加來源）的前提。
 
 ---
 
@@ -289,6 +357,100 @@ live store 今天沒有實例（2026-09-29 唯讀量測：485 筆 venue、537 �
 - 註記仍然要在**同一行**。多行語句的註記與運算式在不同行時，運算式要在自己那一行具名。
 - **同族的另外幾個守衛仍是行級**：`SanitizationBoundaryTests` 裡 `testErrorToTextEntriesGoThroughTheSingleEntryPoint`（行上有標記就整行跳過）、`testSanitizedCarrierSinksOnlyClip`（標記加「未消毒」）、`InvisibleEscapeCoverageTests`（`displaySafeClipOnly(` 那一行要有標記加「已消毒」）。它們各自掃的不是「一行裡的多個運算式」（每行至多一個入口），本輪沒有動；若日後某一行長出第二個入口，要一起改成走 `DisplaySafeExemption`。
 - 這 191 條的判讀依據是各條註記原本的理由與對應的生產端／sink 端程式（**依形狀分桶＋抽查，不是逐條**；抽查：`verdictsCollapsed` 在 CLI 的 merge／rename 報告與 App 的 rename 報告都過 `displaySafeInvisible`、`LibraryMembershipViolation.message` 的每個 store 字串逐項消毒、venue 的文章清單逐欄 `displaySafe`）；沒有對 191 條逐條重跑資料流，那是這支行級守衛從來沒有的能力。守衛全綠仍不等於這一面安全（見 README 的盲區清單）。
+
+---
+
+# 2026-09-29 venue 的 references 與 work 的副本宣告，都刪得掉、（venue 的）也讀得出了（#673、#677）
+
+兩張 issue 是同一個形狀：**寫得進去、收不回來**。
+
+- **#673**：venue 的 `references` 自 #587 起寫得進去（`issn`／`names`，合併也會把被併者這兩格逐位元組搬到倖存者），寫錯或已不成立的
+  只能手改 YAML；而 venue 的讀取面（CLI `venue`、MCP `akashic_venue`）看不到它們——`verdicts` 與 `paginatedJudgements` 各有自己的鍵，其餘的沒有。
+  只寫得進、讀不出，要定位一筆要移除的得先開 YAML。
+- **#677**：#614 的 `update-entry --add-source` 只能加。宣告錯了（連到別篇的 PDF）沒有任何面收得回來，唯一的路是手改 YAML 或以 git 還原整個 work 檔。
+
+兩者都是 `replace-endnote-and-zotero` 第 4 條要防的形狀（「這個功能我回去手改 YAML 做」一旦變成常態，就是取代失敗的樣子）。
+
+2026-09-29 唯讀量測 live store：485 筆 venue 帶通用 reference 的 **0** 筆（位元組相同的重複組 0）、2,569 筆 work 帶 `akashic.sources` 的 **0** 筆——
+兩個移除面今天都沒有實例要處理，它們是在第一個實例出現之前把出路補上。
+
+## 改了什麼
+
+**移除面一族的第五、第六個實例**（#588 `--remove-issn`、#572 `--drop-venue`、#586 `dismiss-divergence`、#544 `--remove-field`），
+套用使用者 2026-09-27 的裁決：**理由必填、只進報告、不寫進 store、不改 store format**，移除前要求被改的檔已在 git 裡 commit、乾淨
+（`assertRecordsRecoverable`——被移除的東西只剩 git 那份副本）。兩條都是判定（`two-kinds-of-edits` 的 AI 欄）。
+
+### `update-entry --remove-source <digest>=理由`（#677）
+
+MCP `akashic_update_entry` 的 `remove_sources`，同走 `AkashicService.updateEntry`（`Sources/AkashicMCPKit/EntryUpdate.swift`）。
+
+- 以 digest 定位 `Entry.akashic.sources`；digest 要是合法形狀、**要在該 work 的清單上**（不在就具名拒絕，列出是哪些）。
+- **只移除宣告**：`sources/` 裡的 blob 與 `index.jsonl` 的取得記錄原封不動——同一份內容可能被別筆 work 宣告、被欄位層級的 reference 引用，刪存檔另是
+  #544 同族的事。`Entry.references`（欄位層級的 digest 證據）也不動（§2.4.1：兩種關係不得合併）。
+- **不要求本機有位元組**：別台 clone 上 `sources/` 本來就可能不在，連錯的宣告在那裡照樣要收得回來（與 `--add-source` 的存在性閘相反——那個閘守的是「新連的內容要在」）。
+  報告帶 index 的取得記錄（origin、mediaType、note…）只是讓乾跑的人認得出是哪份內容；本機沒有存檔或 index 讀不到時省略（`contentInfoUnreadable`）。
+- **四條腿兩兩互斥**（`remove_fields`／`add_sources`／`remove_zotero_sources`〔#680〕／`remove_sources`，共 6 對，各自單獨呼叫，訊息「兩兩各自單獨呼叫」）；預設乾跑，`--apply`（MCP `dry_run:false`）才寫；CLI 的 `--apply` 過 `update-entry` 那一格的閘。
+- 整批拒絕、零寫入：缺 `=`、digest 形狀不對、理由空白或超過 4,096 位元組、同一個 digest 兩次、一次超過 200 個、digest 不在清單上；work 無法唯一定位時拒絕。
+
+### `update-venue --remove-reference '<JSON>'`（#673）
+
+MCP `akashic_update_venue` 的 `remove_reference`，同走 `AkashicService.updateVenue`（新檔 `Sources/AkashicMCPKit/VenueReferenceRemoval.swift`）。
+
+- **形狀是 JSON 物件陣列**（CLI 是一個 JSON 字串，同 `--references`）`{field, value?, reason, …縮小定位的鍵}`，不是 `<key>=理由` 的字串形：value 是任意名字，
+  可含 `=`、`:`，字串切分沒有安全的分隔符。
+- **定位＝`field` ＋ `value` 的位元組相等**（與寫入面去重的 `byteExactKey` 同一把：canonical 相等而位元組不同的是另一筆），可再以與 `--references` 同名的鍵
+  （`kind`／`url`／`retrieved`／`status`／`media_type`／`content`／`statement`／`rests_on`）縮小。**定位不到、定位到多筆都具名拒絕**：多筆時列出各筆的區別讓呼叫端加鍵縮小；
+  位元組完全相同的重複（#582 的重複掃描報它們）不判定移哪一筆；兩個定位指到同一筆同樣拒絕。
+- **收四格**：`names`／`authorized`／`issn`／`note`。通用**寫入**面只收前兩格（#587 R1），但手改或舊資料可能有 `authorized`／`note` 的 reference，
+  其中 `authorized` 的會讓 `--authorize` 換不了對外形——那則訊息叫人「刪掉它們」，在此之前沒有面刪得掉。
+- **不在本面**：verdict 三欄（`resolve-venues --demote`／`--reject`）與 `paginated` 的判定（`--clear-paginated`：撤回本身是帶理由與證據的判定、翻轉要留史，
+  #500——移除面會讓判定與記錄的 `paginated` 值分岔）都具名拒絕並指路。
+- **單獨呼叫**（Claude 代裁）：不與 `update-venue` 的任何其他參數組合。其餘腿改記錄的值與名字分割，`--remove-issn` 還會連帶刪 reference，與「移除的是哪一筆」交錯。
+- 只移除 reference，它指的號或名字仍在（移除號是 `--remove-issn`）。沒有乾跑（`update-venue` 整個命令沒有，同 `--remove-issn`、`--drop-venue`）：git 閘與整批拒絕零寫入是退路。
+
+**讀取面（#673 的 comment）**：`venue`／`akashic_venue` 多一個 `references`——通用 references（不是 verdict、不是 `paginated` 判定的那些），鍵名同 `--references` 的輸入形，
+所以讀取面看到的就是移除面收的形狀；有界（`venueReferencesCap`＝25 筆，推估非量測；`rests_on` 只列前 5 個），超過的以 `referencesTotal`／`referencesTruncated` 揭露；沒有就不輸出。CLI 人可讀面逐筆印，兩面同一條 `venue()` 路徑。
+
+### 連帶修的舊說法
+
+先前的訊息與文件多處寫「venue 的 reference 沒有移除面」，自此為假：通用寫入面對 `authorized`／`note` 的拒收訊息、`--references` 的 CLI help 與 MCP 描述、合併拒絕訊息（被併者的
+`paginated`／`authorized`／`note` reference 沒有工具面能搬）、`docs/store-format.md`、`akashic-verify-venue` 與 `akashic-fetch-fulltext` 的 SKILL。
+`VenueReferenceWriteTests` 的一條訊息 pin 跟著改。**通用寫入面對 `authorized`／`note` 的收窄沒有動**——#673 明寫落地後重新裁決，那是使用者的事（見下）。
+
+## 測試與負控
+
+- `EntrySourceRemovalTests` 12 支、`VenueReferenceRemovalTests` 22 支（服務層，真檔案系統與 git fixture）；CLI 真 binary：`UpdateEntryCLITests.testRemoveSourceRetractsTheDeclarationOnly`、
+  `UpdateVenueReferencesCLITests.testRemoveReferenceThroughTheCLI` 與六格參數錯（exit 64）；`ServiceArgvExitCodeTests.testUpdateEntryArgvChecks` 多六格；
+  `StdioE2ETests` 兩處（`remove_sources`、`remove_reference` 與讀取面）接到服務。
+- 與 #680 的 `--remove-zotero-source` 整合後補測試：`ServiceArgvExitCodeTests.testUpdateEntryLegsAreMutuallyExclusive`（CLI，六對 exit 64）、`EntrySourceRemovalTests.testAllFourLegsAreMutuallyExclusive`（服務層，六對 × 乾跑／實跑）、`StdioE2ETests.testUpdateEntryDefaultsToDryRun`（MCP，六對）；負控三個（`remove_sources` 或 `remove_zotero_sources` 不算一條腿、只放行 zotero＋sources 一對）都轉紅。
+- 先寫測試：新簽章編不過（`removeSources:`／`removeReference:` 不存在）才實作。
+- #677 負控（反向編輯、`cmp` 確認還原）10 個：拿掉「不在清單上」的具名拒絕、拿掉 git 閘、乾跑也寫、不移除、全部移除、四條腿放行組合、理由截斷、MCP 不接 `remove_sources`、
+  CLI `run()` 不送、CLI `validate()` 不檢查——每一個都讓對應的測試轉紅。
+- #673 負控 23 個（同一套反向編輯；`cmp` 確認還原）：value 改比 canonical、不比 value、拿掉縮小鍵 `url`／`kind` 的比對、多筆時放行取第一筆、兩個定位指到同一筆放行、拿掉 git 閘、
+  不移除、全部移除、移除時連 `paginated` 也刪、verdict 欄位與 `paginated` 不具名指路、放行組合、單獨呼叫不看 `note`、理由截斷、拿掉 venue key 重複的拒絕、讀取面不列 references、
+  讀取面把 verdict 與 `paginated` 也列進去、讀取面不設筆數上限與 `rests_on` 上限、MCP 不接 `remove_reference`、CLI `run()` 不送、CLI `validate()` 不檢查——每一個都讓對應的測試轉紅。
+
+## 誠實邊界
+
+- **位元組完全相同的重複 reference 沒有移除路徑**：定位到它們時本面拒絕、不替呼叫端挑（issue 明寫定位到多筆具名拒絕）。#582 的重複掃描報它們，處置目前仍是手改 YAML。live store 為零。
+- **定位靠呼叫端逐字給出 `value`**：讀取面的字串逐一消毒且有長度上限，超過上限的名字讀取面看到的是被截的形——那種 reference 要對照 YAML。
+- **`--remove-source` 不刪 blob 也不告訴你別筆 work 是否也宣告了它**：只移除這一筆 work 的宣告；要知道一份內容還被誰引用，要掃全庫（沒有面）。
+- **沒有乾跑的 `--remove-reference`**：`update-venue` 整個命令沒有乾跑，本腿沿用；退路是 git 閘（未 commit 拒絕）與整批拒絕零寫入。若使用者要乾跑，是給整個命令加，不是給一條腿。
+- 報告裡被移除的 reference 逐字消毒且有長度上限（同讀取面）；理由不截。
+- MCP `tools/list` 位元組：實測 45,251 bytes（預算 49,000）；本次新增約 1.2 KB——沒有另建 HEAD 的基線，是把三個工具（`akashic_update_entry`、`akashic_update_venue`、`akashic_venue`）的描述與 schema 還原成 HEAD 的文字後逐個編碼相減估出來的。
+
+## 待使用者裁決
+
+1. `authorized`／`note` 要不要回到通用**寫入**面（#673 Expected 4）：有了移除面之後，「寫進去出不來」的理由已不成立；但 `authorized` 的 reference 仍會鎖住 `--authorize` 換對外形，
+   `note` 仍沒有寫入面。本次沒有動。
+2. 位元組完全相同的重複 reference 要不要有移除路徑（例：加 ordinal，或「重複全收成一筆」的腿）。
+3. `update-venue` 要不要有乾跑（整個命令）。
+
+## 規則
+
+`mcp-cli-parity` 的 `akashic_update_entry`、`akashic_update_venue`、`akashic_venue` 三列補契約變更；`two-kinds-of-edits` 加兩列（`--remove-source`、`--remove-reference`），並改
+`--add-source` 與 `--references` 兩列裡「沒有移除面」的說法；`WriteGateRulings` 的 `update-entry` 註解與 `update-venue` 的理由補這兩條腿；`docs/store-format.md` §2.4.1 與 venue references 一節補移除端與讀取面。
+零實例列（`zero-instance-guards`）沒有加——見整合者的提案。
 
 ---
 
@@ -621,6 +783,117 @@ SKILL.md 那張 venue 輸出表因此少了兩列。
 - `TriggerCoverageMutationsData` 的三個 absence-probe case 刻意保留 Python 形狀（`os.path.exists(`、`).exists()` 後綴）——那兩個 token 仍在 `PROBE_PREFIXES`／後綴清單裡，樹裡還有 Python 守衛；最後一支 Python 守衛退場時要一起處理。
 - **這一輪沒有重跑 fetch-fulltext 的校準數字**（own 22/28、wrong 0/808）——那是下一塊的範圍。
 - 差分腳本沒有進 repo：它們是移植當下的一次性證據；要重現，行為的規格在上面的測試裡。
+
+---
+
+# 2026-09-29 取全文、Crossref 比對與摘要轉換的腳本變成 `akashic` 子命令（#629 第二塊）
+
+`swift-is-the-implementation-language` 訂下「新的程式一律寫成 Swift」時，`plugin/` 裡還有 9 支 Python 與 2 支 shell 是規則成文之前就有的（列在該檔〈既有檔〉）。第一塊移植（守衛與 census）之後，剩下的全在三個 skill 裡：取全文（`akashic-fetch-fulltext`）、Crossref 比對（`akashic-bootstrap`）、摘要轉換（`akashic-venue-works`）。
+
+這一塊把它們全部搬進 `akashic` CLI。同時解掉兩件不只是「換語言」的事：
+
+- `crossref_match.py` 與 `calibrate_title_match.py` 用 `urllib` 直連 Crossref，違反 `web-access-via-safari-browser`（`Sources/` 沒有 HTTP client、skill 取外部資料一律經 safari-browser）。搬成 Swift 而不改這一點，等於把違規原樣移植。
+- `fetch-fulltext.sh` 要不要算規則例外 1（純串接殼層），得先回答「它裡面有沒有判斷」。
+
+## 舊檔 → 新位置
+
+| 舊檔 | 新位置 |
+|---|---|
+| `akashic-fetch-fulltext/scripts/verify_pdf.py` | `akashic fulltext verify`（`FulltextVerify.swift`、`PDFReader.swift`） |
+| `…/pdf_url_rules.py` | `akashic fulltext url-rule`（`PdfUrlRules.swift`） |
+| `…/bot_signals.py` | `akashic fulltext bot-signals`（`BotSignals.swift`） |
+| `…/jitter.py` | `akashic fulltext jitter`（`CauchyJitter.swift`） |
+| `…/fetch-fulltext.sh` | `akashic fulltext fetch`（`FulltextFetch.swift`、`SafariBrowser.swift`） |
+| `…/calibrate_title_match.py` | `akashic fulltext calibrate`（`TitleCalibration.swift`），改讀本機的 Crossref 回應目錄 |
+| `akashic-bootstrap/scripts/crossref_match.py` | `akashic crossref-match`（`CrossrefMatch.swift`），改為「重播」協定，不連網 |
+| `akashic-venue-works/scripts/ndjson-abstracts-to-proposals.py` | `akashic abstracts-to-proposals`（`AbstractProposals.swift`） |
+| `…/scripts/tests/test_rules_and_verify.py`（54 個測試） | `Tests/AkashicKitTests/FulltextRulesTests.swift`（同 54 個，逐一移植） |
+| `…/scripts/tests/fetch-fulltext-paths.sh`（19 條路徑） | `Tests/AkashicKitTests/FulltextFetchPathTests.swift`（對記憶體內的假瀏覽器跑） |
+| `plugin/tests/ndjson-abstracts-to-proposals.py` | `Tests/AkashicKitTests/AbstractProposalsTests.swift` |
+
+新的 SwiftPM target `AkashicSkillTools`（依賴 `AkashicCore`、`AkashicStoreIO`）放全部邏輯，`akashic` 只放 ArgumentParser 的殼。它不含 HTTP client；兩個守衛（`DisplaySinkCoverageTests`、`SanitizationBoundaryTests`）掃它。
+
+## `fetch-fulltext.sh` 不是規則例外 1，所以搬進 Swift
+
+例外 1 只收「串接」：檢查 binary、依序呼叫、下載、編排外部 CLI。逐行讀過之後，`fetch-fulltext.sh` 裡有 11 個出口是中止條款（結束碼 6）——遇到驗證挑戰、403／429、access denied、登入頁就整批停、分頁留著、不重試。那是**政策**：什麼算「懷疑是自動化」、停在哪一步、要不要關自己開的分頁，都是判斷，而且是這個 repo 對外行為的核心。規則說領域判斷一旦出現在殼層裡就移進 Swift，所以不能把它歸為例外。
+
+搬法的重點是可測：`FulltextFetch` 只透過 `SafariBrowser` 協定碰瀏覽器，協定的輸入是逐字的 `safari-browser` 引數向量。真的實作（`ProcessSafariBrowser`）與測試裡的假瀏覽器收到同一串引數，「這支程式對瀏覽器說了什麼」可以逐條斷言。鎖分頁的方式沒動（`--window N --tab-in-window T`）——那是 #634 的 (b) 形狀，另案處理。
+
+## `crossref-match`：不連網的重播協定
+
+舊腳本邊比對邊向 Crossref 發請求。Swift 版不發請求，改成兩段式：
+
+- `crossref-match --works <ndjson> --responses <目錄> -o <輸出>`：每個需要的請求以 `id`（網址去掉 `mailto` 之後 sha256 的前 16 個十六進位字元）標記；目錄裡有 `<id>.json`（200 的回應本體）或 `<id>.404`（查無）就消耗它。
+- 還缺回應時結束碼 3，stdout 印 `{"pending":[{id,url}],"resolved":N,"total":M}`；skill 經 safari-browser 取回、存進目錄、再跑一次，直到結束碼 0。
+
+比對與評分的邏輯是舊腳本的逐行移植；有三處刻意比舊腳本嚴，寫在下面〈刻意的行為差異〉。
+
+## 證據：舊實作與新實作逐一對過
+
+- **判定規則**（`verify` 的 assess、標題規則、DOI 正規化與尋找、頁數容差、`pdf-url` 三個出版商、`bot-signals`）：173,677 個生成案例、0 個不一致。語料是 237 個本機真 PDF 加上對抗性的隨機字串；各項操作的案例數：assess 146,100、title_match 15,444、title_score 9,444、norm_doi 94、expected_page_count 15、detect 410、page_one_doi 237、pdf_url 1,686、doi_from_xmp 247。
+- **`fulltext verify` 對真 PDF**：1,728 種組合（呼叫真的 `pdfinfo`、`pdftotext`），stdout 與結束碼全相同。
+- **`crossref-match`**：30 個種子 × 62 筆 works = 1,860 筆，用假的 Crossref 目錄與修補過的舊 `Client` 對跑，輸出檔逐位元組相同（`cmp`）。
+- **`abstracts-to-proposals`**：60 個隨機 ndjson，結束碼、stdout、stderr 全相同。
+- **`fulltext fetch` 對舊 `fetch-fulltext.sh`**：同一個 Python stub 下 18 個情境，結束碼、stdout、stderr、呼叫記錄與輸出檔全相同（舊測試 19/19 也仍過）。
+- 正式 store 的 2,449 個 work DOI 全部通過 `crossref-match` 的 DOI 形狀檢查（0 個被擋）。
+
+## 刻意的行為差異
+
+- **參數錯誤的結束碼**：`fulltext fetch` 的用法錯誤改由 ArgumentParser 回 64（舊腳本是 1）；`FETCH_FULLTEXT_NAP` 環境變數拿掉（測試用的睡眠時間改由注入的 sleeper 承擔）。
+- **`crossref-match` 三處更保守**：（一）回應的 DOI 與請求的 DOI 不同時具名拒絕（`IdentityMismatch`）——這是 PsychQuant/safari-browser#190 那個形狀（讀到上一批的結果、結束碼卻是 0）在比對端的防線；（二）要插進網址的 DOI 先驗形狀（`^10\.[0-9]{4,9}/[^\s'"\\$`#?%]+$`，且不含 `.`／`..` 路徑段），不合的具名拒絕；（三）搜尋端點回 404 或形狀不對，具名結束碼 1，不當成「沒有候選」。另外 `--delay` 拿掉（不再有請求可延遲），`--mailto` 進網址而不進 User-Agent（頁內 fetch 用 Safari 自己的 User-Agent）。
+- **`fulltext calibrate` 缺記錄時不出數字**：舊腳本邊跑邊向 Crossref 取；現在讀 `--crossref` 目錄，缺哪些 DOI 就列出（連同要取的網址）、結束碼 3，除非明說 `--partial`。半套的數字不得冒充完整的。任何一個「別篇標題被收」結束碼 1。
+- **`abstracts-to-proposals` 的 `--library`**：舊腳本自己解三步鏈；現在走 `LibraryOptions`（與其他子命令同一個解析）。跳過報告裡的不可印字元逃脫格式改成 `\u{001B}`（舊的是 `\x1b`）。
+- **保留的 Python 怪癖**：舊腳本用 `splitlines()`，U+2028 也切行；Swift 版逐字保留（測試釘住），因為 ndjson 的實際內容不含它，改成只切 `\n` 會讓新舊在邊界輸入上分岔。
+- `LibraryStore.sourceBlobURL(digest:)` 新增為 public——`abstracts-to-proposals` 要讀 `sources/` 裡的 blob，而原本只有內部的 `sourceURL`。
+
+## 測試與負控
+
+新增測試 159 個（XCTest；下表是各檔 `func test` 的個數）：
+
+| 檔 | 個數 |
+|---|---|
+| `FulltextRulesTests.swift`（54 個逐一移植 ＋ 7 個邊界） | 61 |
+| `PythonPortPrimitivesTests.swift`（`PySequenceMatcher`、`PyJSON`、`PyText`、`CauchyJitter`；期望值取自 Python 實跑） | 16 |
+| `CrossrefMatchTests.swift` | 23 |
+| `FulltextFetchPathTests.swift`（19 條舊路徑 ＋ 中止條款各出口 ＋ `GIT_DIR` 閘） | 26 |
+| `AbstractProposalsTests.swift` | 16 |
+| `TitleCalibrationTests.swift` | 5 |
+| `SkillToolsCLITests.swift`（跑真 binary） | 12 |
+
+順序是先把舊測試逐一移植、對舊實作跑過（證明測試本身對），再換成新實作。
+
+負控分三批（27 ＋ 9 ＋ 1 ＝ 37 個 mutation），逐一注入、確認指名的測試變紅、再以反向編輯還原。第一批 27 個分布在 `FulltextVerify`／`PdfUrlRules`／`BotSignals`／`CauchyJitter`／`FulltextFetch`／`CrossrefMatch`／`AbstractProposals` 的核心分支（這一批的逐項清單只留在當次的工作紀錄，這裡不重述）。第二批 9 個是：
+
+`CauchyJitter` 的截斷取樣（M17b）、`FulltextFetch.containsLoading` 恆回否（M30）、啟動分頁後不關自己開的分頁（M31）、`CrossrefMatch` 的去評論尾綴救援判成 probable（M32）、`TitleCalibration` 配對時不排除自己（M33）、landing 的 DOI 來源前綴改成大小寫不分（M34）、`PyText.splitLines` 少切 FF（M35）、`PyText.isSpace` 少 NEL（M36）、`AbstractProposals` 的 BOM 剝除（M38）。第三批 1 個見下一節：`ToolRunner.git` 不剝 `GIT_*`。
+
+有兩個 mutation 一開始沒抓到，各自換成能抓到的形式：
+
+- 「截斷取樣改成夾擠」在反函數取樣下與原碼等價（取樣值永遠落在區間內），改成「先不截斷地取樣、再夾擠」才是真的不同的行為，才抓得到。
+- 「拿掉 BOM 剝除」沒被抓到，是因為 Foundation 讀檔時自己就會剝 BOM；補一個「位元組 3」的偏移測試（有 BOM 與沒有 BOM 的檔各一），讓剝不剝的差別在輸出裡看得見。
+
+## 移植時多補的一道防線：`git` 呼叫剝除 `GIT_*`
+
+全套測試第一次跑時 `GitSpawnHygieneTests`（#234／#239 的架構測試）紅了，指名 `FulltextFetch.swift` 與它的測試檔「spawn git 但沒有剝除 `GIT_*`」。那不是誤報：`fulltext fetch` 在碰瀏覽器**之前**用 `git -C <輸出目錄> check-ignore` 確認輸出路徑不會落進一個沒有忽略它的 git 工作樹（第三方全文不得進版控範圍），而 `git -C` 擋不住 `GIT_DIR`——從 git hook 執行時它指向呼叫 hook 的 repo，`check-ignore` 就是對錯的 repo 問的。舊的 `fetch-fulltext.sh` 用裸的 `git -C`，本來就有這個 fail-open；移植時原樣抄過來會把它一起帶過來。
+
+改法：模組裡每一處 spawn git 都走 `ToolRunner.git(_:)`，它把環境剝掉 `GIT_*` 與 xcrun 選路的三個變數（`DEVELOPER_DIR`、`TOOLCHAINS`、`SDKROOT`，與 `AkashicStoreIO` 的同名 helper 同一條理由）。`ToolRunner.swift` 登記進 `GitSpawnHygieneTests` 的 `auditedFiles`。新測試 `testGitDirInTheCallersEnvironmentCannotMakeTheGateFailOpen` 造一個 `info/exclude` 寫 `*` 的誘餌 repo、把 `GIT_DIR` 指過去，要求閘仍以 `-C` 指的那個 repo 判斷、回結束碼 1 且沒碰瀏覽器；把 `ToolRunner.git` 的環境剝除拿掉，這支測試紅（結束碼 0：閘 fail-open，且開了分頁）。
+
+## 守衛與清單
+
+- `.githooks/run-guards.sh` 拿掉三個測試呼叫（兩個 Python、一個 shell），改註解列出 Swift 的取代者。
+- `.githooks/protected-ratchet.txt` 以 `akashic-guards protected-ratchet --accept` 重生成（61 → 57 條；被拿掉的四條是兩個 ndjson 檔、`test_rules_and_verify.py`、`fetch-fulltext-paths.sh`），沒有手改。
+- `ProtectedInventory.swift` 拿掉 `ndjson-abstracts-to-proposals.py` 的顯式條目。
+- `WriteGateRulings.swift` 加 8 格（`fulltext` 的六個葉命令、`crossref-match`、`abstracts-to-proposals`），全部裁決為「不寫 store」；`--out` 的寫入是使用者指定的暫存檔（拒絕非一般檔案、`mkstemps` ＋ `rename`、權限 0600），不是 store。
+- `mcp-cli-parity` 的 CLI-only 表加三列（`fulltext` 群組、`crossref-match`、`abstracts-to-proposals`）：三者都是 skill 的內部步驟，輸入是本機檔案，開 MCP 面等於要求呼叫端把整份 PDF 文字或整批回應當工具參數送進來。
+- `swift-is-the-implementation-language` 的〈既有檔〉清單清空（Python 0、shell 4，恰為例外 1 的四個檔），語言組成重量為 Swift 497、Python 0、shell 4。`web-access-via-safari-browser` 的直連清單從 3 個減為 1 個（`assertions-must-be-measured.md`），鎖法一節的 grep 改為也掃 `Sources`。
+
+## 誠實邊界
+
+- **沒有跑過真的 Safari。** `fulltext fetch` 只對兩個替身跑過：舊測試用的 Python stub（18 個情境逐一與舊 shell 比對）與測試裡的記憶體假瀏覽器。它從沒對真的 `safari-browser` 說過話。
+- **`fulltext calibrate` 沒有重跑校準數字。** 舊紀錄是「自己的標題 22/28 被收、別篇 0/808 被收」（2026-09-24，29 個 PDF）。這批 PDF 與當時的 Crossref 標題在本機找不到（找過 Downloads、各工作暫存目錄、`~/.akashic/sources/`——只有 5 個 PDF、沒有 Crossref 回應），而重取需要連網，這一輪不允許。替代的證據是上面的判定規則逐案對照（173,677 個案例 0 個不一致）——它證明 Swift 版與舊版判得一樣，不證明那組數字在新語料上仍成立。
+- **Unicode 行為不是逐項可重現的。** Foundation 與 Python 在 NFKC、`re.I` 的大小寫等價類、`html.unescape` 的實體表上有差；`HTMLEntities` 只實作了用得到的子集，`&#abc;` 這類壞實體回 nil。上面的差分測試涵蓋了真語料與隨機字串，沒涵蓋全部 Unicode。
+- **`plugins/akashic-discovery/skills/akashic-work-references/SKILL.md` 第 102 行**仍提到 `fetch-fulltext.sh`；那個目錄這一輪不歸我改，要由整合的人處理。
+- **plugin 需要新 binary。** 三個 skill 現在呼叫的子命令只在含這次變更的 `akashic` 裡；plugin 的 `binary_version`（目前 0.12.1）要在 release 之後跟著升，舊 binary 上這些 skill 會找不到子命令。
+- `docs/skill-evals/` 底下有一份 `skill-snapshot-old/scripts/crossref_match.py` 的舊快照，是評測當時的樣子，沒有動。
 
 ---
 
