@@ -1,6 +1,1600 @@
 # Changelog
 
-全部 113 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
+全部 144 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
+
+---
+
+# 2026-09-29 同一個 Zotero 來源被多筆 entry 宣稱時，匯入不猜、doctor 報出來（#610）
+
+匯入把 Zotero 條目對回 entry 的三張索引（主來源 composite、附加來源 composite、legacy 裸 key）都是「後寫覆蓋先寫」的字典。store 裡兩筆 entry 都宣稱同一個 `(library_id, zotero_key)` 時，路由安靜地只更新其中一筆：可能把這個條目的書目欄位寫進另一篇的記錄，另一筆則從此停在舊版。沒有任何地方說出這件事。
+
+成因可以是手改、舊 binary，或 #607 修掉的 legacy 認領。2026-09-29 量測正式 store：2,563 筆 work、535 個 Zotero 來源（附加 3），被兩筆以上宣稱的 0 個、legacy 來源 0 個。
+
+## 改了什麼
+
+- `AkashicCore/ZoteroSourceClaims.swift`：來源鍵 → 宣稱它的 entry（主來源與附加來源都算、同一筆 entry 只算一次、沒記 `library_id` 的不算）。匯入端與跨記錄檢查用同一份定義。
+- `ZoteroImporter.run`：來源被兩筆以上宣稱 → 本趟不更新任何一筆、不新建，列進新的報告欄位 `ambiguousSourceClaims`（來源鍵 → citekeys）。兩筆以上 legacy 舊檔宣稱同一個裸 key 同樣不認領、不新建，鍵寫成 `?:<zotero_key>`。
+- `crossRecordIssues`：多筆宣稱是一則 warning（CLI `validate`／`doctor`、MCP `akashic_doctor`、App 都讀這份），排在 DOI／標題重複之前（MCP 只送前 20 則）。
+- CLI `import-zotero` 與 MCP `akashic_import_zotero` 的報告印出 `ambiguousSourceClaims`（MCP 只在非空時出現，消毒後的鍵相撞時留第一個，#669 的處置）。
+- `docs/store-format.md` §2.5.3 加一條「一個來源只能由一筆 entry 宣稱」。
+
+## 測試與負控
+
+`ZoteroSourceRoutingTests` 加 5 支：兩筆主來源同一個來源、一筆主來源一筆附加來源、兩筆 legacy 同裸 key（這三支修之前紅：其中一筆被改寫、報告為空）、跨記錄 warning（修之前紅）、同一筆 entry 的主來源與附加來源相同不算多筆（回歸防線）。
+
+負控（反向編輯、`cmp` 確認還原）：路由的宣稱者門檻改成 >99 → 前兩支紅；legacy 的 `count == 1` 改成 `>= 1` → 第三支紅；宣稱者不以 entry 去重 → 最後一支紅。
+
+## 誠實邊界
+
+- 被多筆宣稱的來源，本趟連 orphan 標記的清除也不做（整個條目略過）；Zotero 端刪除時各筆的 orphan 標記照舊逐來源標上——那是關於來源的事實，不是路由選擇。
+- 沒記 `library_id` 的舊檔與某個 library 的來源同裸 key 時不算多筆宣稱（歸屬不明，不是確定的重複），跨記錄檢查不報；匯入端照 #607 的規則不認領。
+- 活著的 Zotero 來源沒有移除面：「其中一筆記錯了」的處置目前只能手改 YAML。
+
+---
+
+# 2026-09-29 Zotero 匯入：附加來源的比對先於 legacy 裸 key，且裸 key 的「已被其他 library 持有」看附加來源（#607）
+
+#605 讓一筆 entry 可以帶多個 Zotero 來源之後，匯入端對回既有 entry 的順序是「主來源 composite → legacy 裸 key → 附加來源 composite」，而 legacy 分支判斷「同一個裸 key 已被其他 library 持有」時只看主來源。
+
+兩個後果（2026-09-29 以測試重現，正式 store 目前沒有缺 `library_id` 的來源，觸發面窄）：
+
+- 群組 library 的條目會被一筆恰好同裸 key 的 legacy 舊檔認領：舊檔的主來源被改寫成那個 library、書目欄位被群組那份覆寫，而真正持有這個來源的附加來源從此不再被更新——同一個來源變成兩筆 entry 宣稱（#610 的形狀）。
+- 附加來源持有的裸 key 被當成「沒有人持有」，legacy 舊檔可以被另一個 library 的同 key 條目認領。
+
+## 改了什麼
+
+`ZoteroImporter.run` 的比對順序改成 ① 主來源 composite ② 附加來源 composite ③ legacy 裸 key，並寫在程式註解裡。「同一個裸 key 已被其他 library 持有」改由一張裸 key → library 集合的表判斷，主來源與附加來源都登記進去。
+
+## 測試與負控
+
+新檔 `Tests/AkashicKitTests/ZoteroSourceRoutingTests.swift`，3 支：
+
+- `testSecondarySourceMatchComesBeforeLegacyBareKey`：附加來源的比對先於 legacy（修之前三條斷言全紅：legacy 被改成 lib 5、標題被覆寫、附加來源的版本沒更新）。
+- `testLegacyClaimRefusedWhenAnotherLibraryHoldsTheKeyAsSecondary`：附加來源持有的裸 key 擋下 legacy 認領（修之前紅）。
+- `testLegacyStillClaimedWhenNobodyElseHoldsTheKey`：沒有人持有時 legacy 照舊被認領、補上 `library_id`（回歸防線，修之前就綠）。
+
+負控兩組（反向編輯後以 `cmp` 確認還原）：拿掉 legacy 分支的 `secondaryID == nil` 條件 → 第 1 支紅；不把附加來源登記進裸 key 表 → 第 2 支紅。
+
+## 誠實邊界
+
+- legacy 被「其他 library 已持有」擋下時，那個 Zotero 條目照舊走「建新 entry」——這是 #3 就有的語意，本次不動。結果是 legacy 舊檔與新建的那筆並存，要人判斷（`record-divergence`）。
+- `enrich-from-zotero`（#340）的比對仍只看主來源，#605 已明訂在範圍外。
+
+---
+
+# 2026-09-29 venue 的 ISSN 帶得了角色、venue 的 references 有寫入面（#587）
+
+## 問題
+
+查證取得的 ISSN 寫得進 venue（`add_issn`／`add_venue.issn`，#394），但它的**角色**與**來源**進不了 store。兩個缺口都在寫入面，模型層早就準備好了：
+
+- `issn[].qualifier`（print／electronic／linking）自 format 13 就在，`ISSN.init` 卻把角色一律設成 nil，兩個寫入面都不走 `withQualifier`。live store 2026-09-29 實測 59 個號、9 個帶角色（print 4／electronic 4／linking 1），全來自 `migrate-identifiers`——按需補這條路寫出來的每一筆都比遷移資料少一格。
+- `Venue.validateReferenceAttachment` 早有 `case "issn"`（#394 §5：reference 要帶 value 指名支持哪一個號），但 `akashic_update_venue` 沒有 `references` 參數。venue 的 references 只有 verdict 一族、`paginated` 判定、合併與 rename 的遷移在寫；沒有任何工具面寫得進 `{field: issn, value, kind: retrieval}`。
+
+`akashic-verify-venue` 自 #556 起要 LLM 把查到的號寫進 venue，而角色與來源只能留在查證報告裡；同檔「承重頁面存檔」一段曾寫「寫入 venue 的 references」，那條指令執行不了。#556 R2 verify 另補兩點：`add_venue.issn` 同樣記不下角色（建檔那一刻正是 print 與 electronic 一起抄回來的時刻），ISSN 的空白項靜默略過、沒有 dropped 桶。
+
+## 改了什麼
+
+**ISSN 的角色**（`add_issn`／`add_venue.issn`，兩面同一個解析函式 `parseISSNItems`）：一項是 `NNNN-NNNN`，或 `NNNN-NNNN (print|electronic|linking)`。
+
+- 寫法取遷移讀的那種（`1939-1455(Electronic)`），切法是 `IdentifierTokenizer` 的同一套；新增的 `IdentifierTokenizer.singleQualified` 比遷移嚴：恰好一個號、至多一個緊跟的註記，括號的開、閉與註記三個計數都要等於「這個號有沒有註記」。前置的註記、兩個註記、未閉合、一項兩個號，都拒絕。
+- 角色必須是 ISSN 標準的三個之一（`ISSNMedium(loose:)`，大小寫不拘），入庫寫封閉值域的寫法（`print`）。遷移對認不出的寫法（`Online`）保留原值並在 validate 報 warning；寫入面收的是呼叫端這一次說的話，不寫一個 validate 會報的值。
+- 整串先試 `ISSN(_:)`，它本來就收的寫法（`0003 066X`、`1935990x`）照收。
+- 已在的號沒有角色、這次帶了：補上（填一個缺席的格），報在 `issnMediumRecorded`。已記的角色與這次不同（含認不出的舊寫法）、或同一次呼叫同一個號兩個角色：整批拒絕、零寫入——改寫既有角色不在本面。
+- 報告多三個桶：`issnAlreadyPresent`（本來就在、沒有新資訊，先前靜默略過）、`issnMediumRecorded`（號 → 角色）、`issnDropped`（整項空白）。`add_venue` 多後兩個。
+- `add_issn` 與 `remove_issn` 同一個號的矛盾檢查改認解析後的號：先前用 `ISSN($0)` 比，帶角色的寫法對它是 nil，矛盾會漏過去。
+
+**venue 的通用 `references`**（CLI `update-venue --references '<JSON 陣列>'`／MCP `akashic_update_venue.references`，同走 `updateVenue`）：
+
+- append-only，以 `byteExactKey` 略過位元組相同的（同一次呼叫裡的重複也算），報 `referencesAdded`／`referencesAlreadyPresent`。物件鍵名與 `update_person` 的 references 相同（`media_type`／`statement`／`rests_on`）。
+- 形狀驗證走 `ProvenanceReference` 的平面 init（YAML decode 的同一個入口）：擷取型四欄必要、兩種互斥、判斷型 rests-on 非空、digest 形狀、空內容的 digest。寫入面只多四件事：鍵名嚴格（不認得的鍵拒收）、`kind` 要與給的欄位一致、歸屬（三個 verdict 欄位只經 `resolve-venues`、`paginated` 只經 `paginated`／`clear_paginated`——那兩條路同時改記錄的值與判定史）、上限（一次 200 筆、statement 4,096 位元組、rests_on 20 個、其餘字串 65,536 位元組）。
+- `status` 必填，不預設 200（#542 R2 對 `enrich` 裁掉過同一個預設）；boolean 與非整數拒收——MCP 的 JSON `true` 經 `valueToAny` 是 NSNumber，不得被當成 1。
+- `field: issn` 的 value 以正規形入庫、必須是一個合法的號（帶角色的寫法在這裡拒收，角色走 `add_issn`）；`names`／`authorized` 的 value 以記錄上的拼法入庫（相等看 canonical）——只差 NFC／NFD 或空白的兩筆否則是位元組不同的兩筆，#582 的重複 reference 掃描會報它們。
+- 附著（那個號、那個名字在不在記錄上）在合進記錄之後以 `validateReferenceAttachment` 驗——載入的同一個驗證。所以同一次呼叫 `add_issn`／`add_names` 加的也可以被指向。寫入時的 canary 本來也擋得住，先驗是為了讓錯誤說出是 `references` 這個參數。
+- 指向同一次 `remove_issn` 的號：兩句矛盾的話，在讀 store 之前拒絕。
+- 任一筆不合，整批拒絕、零寫入，同一次呼叫的其他參數也不寫。只看參數的部分在 `updateVenueArguments`，CLI 的 `validate()` 在開 store 之前呼叫它（用法錯誤 64）。
+
+**檔案**：`Sources/AkashicMCPKit/VenueReferenceWrites.swift`（新，兩個解析函式）、`AkashicService.swift`（`addVenueArguments`／`addVenue`／`updateVenueArguments`／`updateVenue`）、`Sources/AkashicCore/IdentifierTokenizer.swift`（`singleQualified`）、`Sources/akashic/VenueCommand.swift`（`--references`、兩個 help）、`Sources/akashic-mcp/Server.swift`（`references` 參數、`argObjectList`、三段描述）、`Sources/akashic/WriteGateRulings.swift`（`update-venue` 那一格的理由提到 references 與角色；裁決不變）。
+
+## 測試與負控
+
+- `VenueReferenceWriteTests` 18 支（服務層）：角色寫入、建檔帶角色、補角色、本來就在的回報、角色衝突整批拒絕、八種壞形狀、既有寫法照收、空白項回報、帶角色的加與移除矛盾；reference 寫入（retrieval／judgement）、同一次呼叫號＋角色＋來源、名字定位值存記錄上的拼法、位元組去重、verdict 與 `paginated` 拒收、27 種壞 reference 各自說出自己的理由且零寫入（比整個 entities 目錄的位元組）、指向被移除的號、只看參數的檢查不碰 store。
+- `UpdateVenueReferencesCLITests` 2 支（真 binary）：CLI 面落地與回讀；六種 argv 錯誤是 64、早於開 store。
+- `StdioE2ETests/testVenueReferencesAndMediumReachTheService`（真 binary）：MCP 面落地、`akashic_venue` 回讀帶 `medium`、非陣列與非物件元素拒絕、JSON `true` 的 status 拒絕。
+- 負控（改壞 → 跑 → 反向編輯還原、`cmp` 逐位元組相同）17 組全部轉紅：角色不寫、不補角色、衝突不拒、`singleQualified` 的三個計數、kind 一致性、verdict 歸屬、`paginated` 歸屬、位元組去重、附著驗證（第一次沒紅——canary 以同一句話擋下；補上「references 附不上」的斷言後轉紅）、空白項回報、號正規化、帶角色的矛盾、status 的 boolean、references 對 remove_issn 的矛盾、名字定位值的拼法、MCP 的物件陣列解析、CLI `validate()` 的 JSON 解析。
+
+## 誠實邊界
+
+- **venue 的 reference 沒有移除面**：`--remove-issn` 的連帶刪除之外，寫錯的只能手改 YAML（person 側同）。
+- **改寫既有角色沒有面**：已記的角色（含遷移留下的 `Online` 這種認不出的寫法，validate 會報）與這次不同時拒絕；要改只能 `remove_issn` 再 `add_issn`，而移除會連帶刪掉那個號的 references。live store 認不出的角色 0 筆。
+- **與 `update_person` 的 references 有三處不同**：`status` 必填、鍵名嚴格、有上限。person 側不動（改它是改既有呼叫端的契約），要對齊另案。
+- 同一次呼叫裡同一個號寫了兩次（`0003-066x` 與 `0003-066X`）照舊合成一筆、不另回報。
+- `add_venue` 不收 `references`：建檔之後用 `update_venue` 附。
+- 來源要有原始位元組的存檔才寫得進去；WebFetch 回的是模型改寫稿（#591），所以 `akashic-verify-venue` 這一格多半仍只能把來源留在報告裡。
+- 沒有 store format bump：`issn[].qualifier` 與 `field: issn` 的 reference 都是 format 13 的既有格（`field: issn` 的寫入閘照舊擋 format < 13）。
+
+## 規則與文件
+
+- `mcp-cli-parity`：`akashic_update_venue`、`akashic_add_venue` 兩列補 #587 的契約變更（裁決不變），含與 `update_person` 的差異。
+- `two-kinds-of-edits`：加一列 `update-venue --references`（AI 判定型，沒有具名逆操作）。
+- `docs/store-format.md` §3.5 新增「venue 的 `references`：可附著的格與寫入面」，含 ISSN 角色的寫入規則。
+- `akashic-verify-venue`：報告第 4 項的角色、寫法（帶角色的 `add_issn`、`references` 附來源）、誠實邊界與「承重頁面存檔」改寫——卡住的是原始位元組，不是寫入面；`akashic-venue-works` 兩處 #587 的歷史註記補上「之後寫得進去」。
+
+---
+
+# 2026-09-29 venue 合併的名字併入：整段搬、只有原本的 variant 才標 variant（#565）
+
+## 問題
+
+`resolveVenueDivergence`（#553）把被併者的名字併進倖存者時做了兩件事：
+
+1. **一律標成 `variant`**。不只被併者的 authorized（#553 的提醒只講這一格），連被併者未標的名字也被標成「異寫」。#554 D1（使用者 2026-09-12）對 `--authorize` 的降級目標選了未標，理由是 `venue-entity` spec 寫的「A name in neither is unclassified … it makes no claim either way」：「兩筆是同一本刊」蘊含「這些名字都是本刊的名字」，不蘊含「它們都是倖存者對外形的異寫」。合併端在反方向做了 #554 修掉的那件事。
+2. **以 `TemporalValue(value:)` 重建名字，丟掉時間欄位**。被併者 `names` 裡帶 `start`／`end`／`attested` 的沿革段，併過去之後只剩字串；`source`、`note` 同樣消失。倖存者已有同名的一段時，被併者那一段連同時間被 canonical 濾除，也不出聲。
+
+live store 今天沒有實例（2026-09-29 唯讀量測：485 筆 venue、537 段名字，帶時間欄位 0、帶 source 0、帶 note 0），所以這是設計上的形狀問題，不是已發生的資料損失。`zero-instance-guards` 第 22 列保留沿革，就是為了讓它有位置可落，而合併會把落進去的東西再拿掉。
+
+## 改了什麼
+
+搬什麼、標不標 variant 由新的 `LibraryStore.venueNameAbsorption(keeper:doomed:)` 決定。`validateVenuePreconditions`（拒絕與提醒）與 `mergedVenueKeeper`（實際併入）共用這一份，dry-run 與實跑對「搬了什麼」給同一個答案。
+
+1. **整段搬**。`TemporalValue` 連同時間欄位、`source`、`note` 原樣進倖存者的 `names`。
+2. **被併者原本在 `variant` 的才標 variant**。其餘，包括被併者的 authorized，併入後未標。
+3. **同名段**（canonical 相等）：
+   - 與倖存者或先併入的某一段完全相同（時間、source、note 都相同）就不再搬。
+   - 否則要能與同名的每一段並存。判準是 `Venue.sameNameSegmentsCanCoexist`：兩段都帶時間、且依 `segmentsAreDisjoint` 不相交，也就是沿革改回舊名。這個判準從 `Venue.validate()` 的近重複檢查抽出來，兩處共用。
+   - 不能並存的，前置以 `wouldLoseFields` 具名拒絕、零寫入。訊息指名被併者、兩段各自的時間／source／note、衝突的那一段來自倖存者還是先併入的被併者。哪一段的時間對是判定，合併不做。在此之前那一段的時間欄位會被安靜丟掉。
+4. **倖存者已有的名字不改分類**。被併者把它標成 variant 而倖存者沒有時，合併不替倖存者多標，但被併者那句話會隨檔案消失，所以加一則提醒（dry-run 與實跑同一句）。倖存者把它當 authorized 時，提醒說兩邊的分類衝突、以倖存者為準。
+5. **被併者的孤兒 variant**（不在它自己的 names 裡；#473 起是 error，只有手改或舊 binary 寫得出來）當成一段不帶時間的名字搬，並標 variant。#553 就是這樣併它的，這裡不讓它安靜消失。
+6. **authorized 降級的提醒**：`Demotion.Outcome.becomesVariant` 改名 `becomesUnclassified`，措辭從「成為…的 variant」改成「併入…的 names、成為未標（不進 variant；倖存者同書寫系統的對外形不變）」。其餘兩種結果（已在倖存者 names 而未標、已在倖存者 variant）不變。
+7. 被併者的名字內容檢查（D8，`doomedRecordInvalid`）改成檢查 `incoming`，也就是真的會搬過去的段。一段會以沿革身分搬過去的同名段，也要通過內容檢查。
+
+`mergedVenueKeeper` 對不能並存的段照樣搬（不略過）。前置會先拒絕；若有呼叫端跳過前置，寫入閘的近重複檢查會擋下，失敗方向是拒絕而不是丟資料。
+
+文件同步：`two-kinds-of-edits` 的 resolve-divergence 列、`mcp-cli-parity` 的 `resolve-divergence`（重新確認，裁決不變）與 `akashic_update_venue` 兩列、`update-venue --authorize` 的 help 與 `AkashicService` 的註解（「合併把名字降成 variant」自 #565 起是歷史）。
+
+## 測試與負控
+
+新增 `VenueMergeNameAbsorptionTests`（10 支）：
+
+- 只有被併者原本在 variant 的才標 variant；被併者的 authorized 併入後的提醒說「成為未標」，dry-run 與實跑同一句。
+- 沿革段整段搬（`start`／`end`／`source`／`note`，另一段 `attested`）。
+- 同名沿革段兩段都帶不相交的時間時並存（`Sankhyā` 1933–1960 與 2002–2007）。
+- 同名段時間不同而不能並存：dry-run 與實跑都拒、訊息指名被併者與時間、零寫入。
+- 同一段只差 note 也拒。
+- 三方合併時兩個被併者各帶一份完全相同的段，只留一段。
+- 被併者的 variant 碰上倖存者已有而未標、或已是 authorized 的名字：分類不變，提醒說出來。
+- 被併者的孤兒 variant 照樣併進 names 與 variant。
+
+`DivergenceResolveVenueTests` 更新三支：原本斷言被併者的 authorized 進 variant，改成未標；降級提醒改斷言「成為未標」。
+
+先寫測試：舊實作下 10 支新測試有 9 支紅（完全相同的段只留一段那支本來就綠，舊實作以字串去重）。
+
+負控七組，都是反向編輯後跑測試、再以備份還原並 `cmp` 確認逐位元組相同：
+
+| # | 改壞什麼 | 轉紅的測試 |
+|---|---|---|
+| 1 | 所有搬進去的段都標 variant | 8 支（含 `testOnlyTheDoomedsVariantsAreTaggedVariant`、兩支降級提醒） |
+| 2 | 搬進去的段只留字串（丟時間） | `testDatedSegmentMovesWholeWithSourceAndNote`、`testSameNameRenamingHistorySegmentCoexistsWithTheKeepers` |
+| 3 | 不記錄不能並存的段 | `testConflictingSameNameSegmentIsRefusedAndNamed`、`testSameSegmentDifferingOnlyInNoteIsRefused` |
+| 4 | 「完全相同」不比 note | `testSameSegmentDifferingOnlyInNoteIsRefused` |
+| 5 | 不提醒沒帶過去的 variant 標記 | 兩支 variant 標記提醒 |
+| 6 | 不搬孤兒 variant | `testDoomedOrphanVariantIsStillCarried` |
+| 7 | 不略過完全相同的段 | 5 支（含 `testIdenticalSegmentsAreNotDuplicatedAcrossDoomedRecords`、髒名字不擋合併那支） |
+
+負控 3 值得記一筆：拿掉具名拒絕後，合併仍然被寫入閘的近重複檢查擋下，但訊息指向倖存者、不提被併者與時間。測試斷言的是訊息內容，所以轉紅。
+
+## 誠實邊界
+
+- 「完全相同」比的是 canonical 名字加時間、source、note。只差 source 或 note 的同一段現在會拒絕合併，而在此之前會安靜丟掉被併者那一份。live store 今天 0 段帶 source 或 note。
+- 倖存者已有的名字，被併者對它的 variant 標記只提醒、不帶過去。帶過去的話，倖存者一個原本「不作宣稱」的名字會多一句宣稱，而工具面沒有把名字移出 variant 的操作（只能手改 YAML）。提醒是可逆的做法：要標的話之後用 `update-venue --add-variant`。
+- 被併者自己的 variant 標記可能是機械產生的（`migrate-venue-variants` 的補集規則，#567 退場）。對新搬進來的名字照樣帶過去，這是 #565 Expected 的明文要求。
+- 三方合併時，被併者的 authorized 降級提醒仍只對倖存者比，不對先併入的被併者比（結果一樣是未標，只是句子可能說「成為未標」而那個名字其實是前一個被併者帶進來的）。同理，「倖存者已有這個名字」那則 variant 提醒在三方合併時，那個名字可能是前一個被併者帶進來的。
+- 同名段的衝突拒絕是一道新的零實例守衛（live store 帶時間的名字段 0）。它在 `zero-instance-guards` 的列由整合者加。
+
+---
+
+# 2026-09-29 既有 skill 的網頁取得指令遷移到 safari-browser（#634）
+
+`.claude/rules/web-access-via-safari-browser.md` 訂下「skill 讀外部網頁或 web API 一律經 safari-browser」時，有 11 個既有檔寫的是別的取得方式（直接給 API 網址、`curl`、WebFetch、`urllib.request`，另有 osascript 與「一般 HTTP 下載」）。兩條路並存的後果：中止條款與 profile 鎖只在其中一條生效，同一個網站會從另一條路繼續被請求。
+
+2026-09-29 量測：11 個檔裡有 8 個是散文（`SKILL.md`、`references/*.md`），可以只改文字；另外 3 個各有阻塞原因（見〈誠實邊界〉）。
+
+## 改了什麼
+
+**新檔 `plugin/skills/akashic-bootstrap/references/web-access.md`**：操作程序。規則檔在 plugin 安裝處讀不到（repo 為 private），所以 `plugin/` 的 skill 需要一份自己讀得到的程序；它只寫怎麼做（問 profile、`--profile`＋`--url-exact`＋一次性 fragment 鎖分頁、轉址頁怎麼找回分頁、插值前的形狀檢查、頁內 fetch 存檔並核對身分、讀渲染後的頁面），理由與例外清單留在規則檔。中止條款**不重寫**：指向 `akashic-fetch-fulltext` SKILL.md〈中止條款〉，只補取 API 時多出來的三種形狀。
+
+逐檔（原本 → 改成）：
+
+- `akashic-bootstrap/references/person-sources.md`：ORCID 三個端點是裸網址加 `Accept: application/json` 標頭 → 標成要取的位址、指向 web-access.md，JSON 改為頁內 `fetch` 的第二個參數；個人網站與名冊的批次抓取加「經 safari-browser、逐筆不平行」；「抓取禮儀」段的被擋處置從「留延遲」改成「被擋就是中止條款，不記成頁面不存在也不放慢重試」。
+- `akashic-bootstrap/references/work-sources.md`：Crossref 端點附 `User-Agent: … (mailto:…)` → 頁內 fetch 送 Safari 自己的 User-Agent，信箱改放 `&mailto=` 查詢參數（這個參數在頁內 fetch 下的效果沒有量過，寫明）；反向驗證改為「經 safari-browser 取」；非生醫機構的取得順序表前加一句「每一條都經 safari-browser」（API 頁內 fetch、頁面讀 DOM、PDF 交給 `akashic-fetch-fulltext`），順位 1、2、3 三列的取法欄跟著改寫（「真的瀏覽器 session」改為讀出版商頁的 DOM），headless 工具（WebFetch、curl）被 Cloudflare 擋的兩處改為量測紀錄；ScienceDirect 內嵌 JSON 的擷取腳本補上鎖分頁與查訊號的前置；文末 `crossref_match.py` 一段補上它的錯誤處理實況（見〈誠實邊界〉）。
+- `akashic-bootstrap/SKILL.md`：兩份指南的引導處加一段「怎麼取」指向 web-access.md（原本只列兩份指南，沒有取得程序）。
+- `akashic-disambiguate/SKILL.md`：第 3 步的兩個裸 URL（OpenAlex `works/doi:`、Crossref `works/`）→ 加一段「一律經 safari-browser、DOI 先驗形狀、遇到中止訊號整批停」。
+- `akashic-disambiguate/references/ambiguity-traps.md`：用標題搜 OpenAlex 的網址（自由文字直接插進 URL）→ 標明經 safari-browser、標題先百分比編碼。
+- `akashic-fetch-fulltext/SKILL.md`：第 2 步「以 DOI 查 OpenAlex」與「開放版本若是 OSF／機構典藏的直接 PDF，一般 HTTP 下載即可」→ OpenAlex 查詢改為頁內 fetch；開放版本一律用 `landing_page_url` 當第 3 步的 `--landing`，不另走一般 HTTP 下載；只有 `pdf_url` 沒有 `landing_page_url` 時停下問使用者（讀碼：腳本讀不到 Safari 的 PDF 檢視器，會以結束碼 6 整批停）；「開始前」補一條指向 web-access.md。
+- `akashic-fetch-fulltext/references/publishers.md`：OSF／UvA 一列「一般 HTTP 下載即可，不需 Safari」→ 保留 2026-09-23 的觀察、標明自 #634 起不是取得方式（不在原清單內，但它與 SKILL.md 直接矛盾）。
+- `akashic-venue-works/references/site-access.md`：「升級階梯」（curl → agent-browser → Safari 逐級升）→ 改為「取得路徑」加「已量過而不再走的路」；PsycNet 的 osascript 專用縮小視窗（原標「正解」，附 AppleScript）→ 降為量測紀錄、拿掉程式碼、改指現行取法，並寫明兩件沒重量的事（`open --new-tab` 是否仍搶前景、9 秒／筆是否成立）；「批次結束關掉分頁」改為列給使用者；補「被擋就整批停」一條。
+- `akashic-venue-works/SKILL.md`：階段 A 的 OpenAlex cursor 分頁補「經 safari-browser」；階段 B 對 site-access.md 的描述（「升級階梯」「縮小視窗方案」）跟著改（不在原清單內，改 site-access.md 之後這兩處成了過期描述）。
+- `akashic-verify-person/SKILL.md`：證據鏈引言補「一律經 safari-browser、姓名先編碼、遇到中止訊號整批停」；出版商頁一列的「headless 常 403 → 改真瀏覽器」→ 改為一律在 Safari 分頁讀、headless 被擋是量測紀錄。
+- `akashic-verify-person/references/verification-traps.md`：OpenAlex `institutions?search=` 與 `works/doi:` 的網址標明取法；「請求節流」補「被擋就是中止條款」。
+- `akashic-import-wos/SKILL.md`：DOI 補查「查 Crossref」一句補取法（不在原清單內）。
+- `.claude/rules/web-access-via-safari-browser.md`：〈既有檔〉清單從 11 個減為 3 個並重量；量法加最後一段（`xargs grep -F -L 'web-access.md'`），寫明兩個盲區；〈使用紀律〉補「操作程序的位置」（`plugins/akashic-discovery` 自帶一份，兩份要一起改）；〈觸發過的實例〉加一列。
+
+## 測試與負控
+
+這一輪改的是散文，沒有新增程式行為，所以沒有新測試。驗證的是：
+
+- `bash .githooks/run-guards.sh` rc=0（散文守衛：repo 專屬路徑不得成為可跟隨連結、提到就要在同一行揭露、`plugin/rules` 的掛載完整）。
+- 橫切與相關 suite（`LibraryTermDisambiguationTests`、`SanitizationBoundaryTests`、`DisplaySinkCoverageTests`、`PackageManifestTests`、`StoreHealthSurfaceTests`、`WriteGateRulingsTests`、`DestructiveTargetGateTests`、`StdioE2ETests`、`ServiceTests`）合計 299 個測試、0 失敗（native 建置；`LibraryTermDisambiguationTests` 會讀 `akashic-bootstrap/SKILL.md`，是唯一讀到本輪改動檔的一支）。
+- 14 個改動與新增的 `.md`（13 個 plugin 檔加規則檔）裡所有相對連結逐一解析，無斷連。
+- 重量 grandfathered 清單（規則檔量法）：命中 6 個檔，其中 3 個不算，其餘 3 個是 `crossref_match.py`、`calibrate_title_match.py`、`akashic-verify-venue/SKILL.md`。
+
+量法的負控（在 scratch 副本上做，沒碰工作樹）：乾淨樹回 6；把 `person-sources.md` 的 `web-access.md` 指標全部改掉 → 它重新出現在清單；新增一個帶 `curl` 而沒有指標的檔 → 出現在清單；**已遷移的檔加一行 `curl` 但保留指標 → 量法看不到**（這是預期的盲區，已寫進規則檔〈既有檔〉，並逐條讀過遷移後仍出現的 `curl`／WebFetch 字樣，全部是量測紀錄或「不要用」的敘述）。
+
+## 誠實邊界
+
+- **沒有實跑 safari-browser**（任務限制：只改指令文字）。`--profile`、`--url-exact`、`open --new-tab --profile` 的組合來自規則檔與 #617 落地的範本；另在本機 `safari-browser` binary 的字串表裡確認過 `--profile`、`--url-exact` 存在、`--profile` 只在 `open --new-window` 被忽略（`open --new-tab` 可用）。已安裝的 safari-browser 2.9.0 skill 文件沒有列 `--profile`／`--url-exact`。
+- **轉址頁的 fragment 沿用**（web-access.md〈會轉址的頁面〉）只依 HTTP 規格，沒有逐站量過；保留不了 fragment 的站在這個鎖法下讀不了。
+- **osascript 縮小視窗那條路被降為紀錄**：它是 #423 的 psycnet 批次（151 筆）實際用的作法，改成 safari-browser 後兩件事沒有量過（前景干擾、節奏）。這是為了守規則付出的量測缺口，不是判斷它們等價。
+- **剩下 3 個檔照實保留**：`crossref_match.py`、`calibrate_title_match.py` 是 Python 直連腳本，去處是移植成 `akashic` CLI 子命令（#629），不是改文字；`akashic-verify-venue/SKILL.md` 的鎖分頁方法待使用者裁決（#593）。
+- **`crossref_match.py` 的錯誤處理不是中止條款**（讀碼）：查詢階段的請求失敗會讓整支腳本以未捕捉的例外中止，結果檔在迴圈之後才寫；審稿報告後綴那一步吞掉例外；反向驗證把錯誤寫進結果後繼續請求。已寫進 work-sources.md，要執行它得先告訴使用者。
+- **`akashic-fetch-fulltext/scripts/fetch-fulltext.sh` 以視窗編號＋分頁位置鎖分頁**（#613 的作法，`publishers.md` 記著理由：同一頁已開時 URL 鎖會對到兩個分頁），與規則檔現行禁用的 `--window N --tab-in-window T` 相同。它取得走 safari-browser、不在清單內，這一輪沒有動它；是否改成 `--profile`＋`--url-exact`＋fragment 是另一個裁決。
+- **`plugins/akashic-discovery/skills/akashic-work-references/SKILL.md`（本輪不得動）有一句已過期**：它說 bootstrap 的 DOI 反查「仍走自己的路徑（直接呼叫 Crossref）」——遷移後 bootstrap 的文字取得經 safari-browser，只有 `crossref_match.py` 還直連。要在 #617 那條線上更新。
+- 量法有兩個盲區（規則檔〈既有檔〉）：沒有網址或工具字樣的寫法，與「有指標但殘留直連指令」。
+
+---
+
+# 2026-09-29 sink 守衛的豁免改成逐運算式，與擲出站點守衛共用一份規則（#584）
+
+`DisplaySinkCoverageTests` 的豁免是整行毯式：`if l.contains("display-safe-exempt:") { continue }`。一句註記讓該行所有運算式免檢，不論註記具名的是哪一個。這是 #554 R30 verify 對擲出站點守衛判為缺陷的同一個形狀（74/540 站點在毯式豁免下）；R31／R32 把擲出站點守衛改成「只有註記具名的識別字免檢」，sink 守衛沒動（R32 verify regression 第 37 列）。結果是兩支守衛對同一個標記給出兩種粒度，而 sink 的掃描面比擲出站點大——CLI、MCP、App 三個面都在裡面。
+
+一個真的未消毒的運算式與一個安全的運算式並排在同一行、註記只講後者時，前者靜默免檢。今天沒有已知的真實例；缺的是守衛，不是一個洩漏。
+
+## 改了什麼
+
+- **一份規則，兩支守衛共用**：`Tests/AkashicKitTests/DisplaySafeExemption.swift`（新）。規則是 R31／R32 的那一條：只看標記之後的文字；一個運算式被豁免，當且僅當它的**第一個識別字**以完整字詞出現在那段文字裡。三件事在取「第一個識別字」之前先取運算式的主詞（封閉列舉）：開頭的 `return`／`try`／`await` 不算；整條是 `displaySafeClipOnly(x, max: …)` 時主詞是載體 `x`（那個函式只截不逃，註記要擔保的是載體已消毒，不是函式名）；以字串字面開頭的運算式逐段對照（每個非字面運算元、字面裡的每個插值各自被具名）。
+- `DisplaySinkCoverageTests.scanViolations`：整行跳過改成 `DisplaySafeExemption.names(expr, in: notes)`。帶註記的行先剝掉行尾註解再分類、再抽運算式——先前這一行從沒被看過，現在走完整條判準，註記裡的 `print(` 不得把非 sink 的行變成 sink。
+- `SanitizationBoundaryTests.testEveryThrowSiteEscapesEachPayloadExactlyOnce`：自己那份 `notes` 與 `exempted` 換成同一個 helper。行為差異只有一處，且只放寬到「載體具名」：`displaySafeClipOnly(x, …)` 引數過去要具名函式名，現在具名 `x`（該守衛全綠，沒有站點靠舊寫法過關）。
+- **註記要逐條具名**：守衛改嚴之後，2026-09-29 在 `def4ce7c` 上實測 **191 個運算式、162 行、44 個檔**沒被具名（issue 在 `58bab46d` 量到 161，其後新增的程式帶進更多）。每一條逐一判讀，沒有一條是真的未消毒 store 字串進 sink，所以全部是改註記，沒有改任何執行碼。粗分（依運算式的形狀分桶，桶界是機械規則不是逐條人工歸類）：
+  - StoreKey 受 load 端驗過的 key、回程把手（`rowID`／`pinnedID` 必須逐字，消毒會讓 apply 對不上）、比對鍵：46
+  - 生產端已消毒的訊息與 helper 回傳值、資料面（sink 端才消毒）、序列化面（JSON 的消毒層是序列化器）、內部比對鍵：54
+  - Int、Bool、計數、dict 查找取到的 Int：41
+  - 編譯期常量、封閉列舉的 `rawValue`、`StoreKey.pattern`、字面：25
+  - `displaySafeClipOnly(x, …)` 的載體（已消毒、只截）：16
+  - `UUID.uuidString`：9
+  每一條註記在原文字前面加上被具名的運算式（`entry.citekey：…`、`idx 是 Int`、`$0.issue.message：…`）；原理由一字不刪，其他守衛要求的字樣（`已消毒`、`未消毒`）都還在。少數本來就不是「訊息」的行寫出了它們是什麼：`flipFamilyGiven` 回傳的是作者姓名本身（會存進 `Entry.authors`），`WriteGateRulings` 的 `.notGated("…")` 是編譯期字面。
+- 文件：`DisplaySinkCoverageTests` 的檔頭、失敗訊息的修法指引、strip-all 那一段對「被豁免的站點看不見」的說法，與 README 的輸出消毒一節同批更新。
+
+## 測試與負控
+
+新增 `DisplaySafeExemptionTests`（6 支）釘 helper 本身：註記只取標記之後的文字、第一個識別字以完整字詞比對（`id` 不被 `identity` 具名、`$0` 是識別字元）、關鍵字不是主詞、`displaySafeClipOnly` 由載體具名、字串字面逐段對照，以及「兩支守衛都呼叫這一份」的結構釘。`DisplaySinkCoverageTests` 加 4 支：兩個 tainted 運算式並排、註記只具名其一；只有標記之後的文字算具名（含註記裡的 `print(` 不得讓非 sink 的行入列）；clipOnly 要具名載體；同一物件兩個成員共用豁免的已知邊界（釘成斷言）。
+
+負控（反向編輯，還原後逐檔比對確認相同）：
+
+| 反向編輯 | 轉紅的測試 |
+|---|---|
+| helper 的 `names` 一律回 true | `DisplaySafeExemptionTests` 4 支、`DisplaySinkCoverageTests` 3 支 |
+| sink 守衛的豁免改回整行（有註記就 continue） | 新增的 3 支 sink 測試 |
+| helper 的 `notes` 取整行而不是標記之後 | helper 的註記抽取測試、3 支 sink 測試 |
+| sink 守衛不剝行尾註解 | 「註記裡的 `print(`」那支 |
+| helper 不拆 `displaySafeClipOnly` | helper 與 sink 各一支，外加真實原始碼掃描（大量註記具名的是載體） |
+| 拿掉一條真實註記裡的具名（`EntryViews.swift` 的 `entry.citekey：`） | `testNoUnsanitisedStoreStringReachesUserVisibleOutput`，恰報那一行 |
+| 真實原始碼裡一個具名安全運算式（`idx 是 Int`）旁邊加一個裸 `\(citekey)` | sink 守衛（恰報 `citekey`）與擲出站點守衛（同一句）都紅；整行豁免會讓 sink 守衛放行 |
+
+## 誠實邊界
+
+- **粒度是第一個識別字，不是成員路徑。** 同一行的 `entry.citekey` 與 `entry.title` 共用 `entry`，註記具名其一就兩個都放行——而「同一個物件的另一個成員」恰好是最自然的夾帶形狀。這是 issue 指定的粒度（與擲出站點守衛同一條），本輪沒有收緊。用一個暫時的記錄器量過：兩支守衛的 461 次具名放行裡，440 次的註記寫出了運算式的完整成員鏈，其餘 21 次只寫到物件名或去掉尾端方法呼叫的鏈（`v.names.entries.map`、`stage.rawValue` 之類）；收緊到成員層級大約要改二十條擲出站點那一側的註記。`testKnownBoundaryMembersOfTheSameObjectShareAnExemption` 把今天的行為釘成斷言，收緊時它會紅、提醒回來改這一節與 `DisplaySafeExemption` 的型別 doc。
+- 註記仍然要在**同一行**。多行語句的註記與運算式在不同行時，運算式要在自己那一行具名。
+- **同族的另外幾個守衛仍是行級**：`SanitizationBoundaryTests` 裡 `testErrorToTextEntriesGoThroughTheSingleEntryPoint`（行上有標記就整行跳過）、`testSanitizedCarrierSinksOnlyClip`（標記加「未消毒」）、`InvisibleEscapeCoverageTests`（`displaySafeClipOnly(` 那一行要有標記加「已消毒」）。它們各自掃的不是「一行裡的多個運算式」（每行至多一個入口），本輪沒有動；若日後某一行長出第二個入口，要一起改成走 `DisplaySafeExemption`。
+- 這 191 條的判讀依據是各條註記原本的理由與對應的生產端／sink 端程式（抽查：`verdictsCollapsed` 在 CLI 的 merge／rename 報告與 App 的 rename 報告都過 `displaySafeInvisible`、`LibraryMembershipViolation.message` 的每個 store 字串逐項消毒、venue 的文章清單逐欄 `displaySafe`）；沒有對 191 條逐條重跑資料流，那是這支行級守衛從來沒有的能力。守衛全綠仍不等於這一面安全（見 README 的盲區清單）。
+
+---
+
+# 2026-09-29 附加來源被刪除之後，doctor 與 App 裁決台都看得到、也處理得了（#609）
+
+#605 讓 orphan 逐來源標記：某個 library 刪了條目，只標那個來源的 `orphaned_at`。但 `StoreHealth` 的 orphan 清單、`LibraryIndex` 的 `orphaned` 欄、App 的 orphan 裁決台都只看主來源。兩個形狀因此看不見：
+
+- 主來源活著、某個附加來源（例如群組 library 那份）被刪——除了 `get_entry` 與當次匯入報告，沒有任何地方提醒。
+- 沒有主來源、附加來源全部被刪（#605 R1 裁決後的合法狀態）——作品已從每一個連結的 library 消失，卻在每個 orphan 介面都看不見，也無法丟垃圾桶或脫鉤（#609 R2 補充）。
+
+2026-09-29 量測正式 store：535 個 Zotero 來源（附加 3），主來源 orphan 0、有已刪除附加來源的 entry 0、只有附加來源的 entry 0。
+
+## 改了什麼
+
+- `AkashicCore/ZoteroLinkState.swift`：entry 與 Zotero 來源的連結狀態，封閉三值——完好／整筆 orphan（主來源已刪除，或沒有主來源而附加來源全部已刪除）／附加來源已刪除（主連結仍在）。`StoreHealth`、index、App 共用這一個判準。
+- `StoreHealth.orphanedCitekeys` 改讀它（多收「只有附加來源、全部已刪除」）；新欄位 `orphanedAdditionalSourceCitekeys`，與前者不相交。
+- `LibraryIndex` 的 `orphaned` 欄改讀同一個判準。
+- doctor：MCP 多 `orphanedAdditionalSources`；CLI 多一行 `orphaned additional sources:`，`orphaned:` 那一行改讀 `health`（先前自己推導，是第二份判準）。
+- App：總覽多一格「附加來源已刪除」（非零才顯示）；裁決台 Orphans 分兩節，新的一節提供「拿掉已刪除的來源…」——只拿掉已刪除的附加來源，主來源、活著的附加來源與書目欄位不動；理由必填（上限 4,096 位元組、不截斷），只出現在結果裡、不寫進 store；記錄檔要先 commit、乾淨（移除面一族的使用者裁決，2026-09-27；與 `AkashicService.assertRecordsRecoverable` 同一支 `filesNotSafelyRecoverable`）。原有的「移到垃圾桶」「轉純 Akashic」改用同一個判準，所以也作用在「只有附加來源、全部已刪除」的 entry。清單的 orphan 標籤同理，另加「來源已刪」標籤。
+- `entityRelativePaths` 從 `AkashicService` 搬到 `LibraryStore`（App 的閘也要用；MCPKit 那支改成轉呼叫）。
+- `docs/store-format.md` §2.6 加三值表；`mcp-cli-parity` 的 `akashic_doctor` 列、`two-kinds-of-edits` 加 App 裁決台 Orphans 一列。
+
+## 測試與負控
+
+- `ZoteroLinkStateTests`（3 支）：三值的九種形狀、健康事實的兩張清單不相交、index 的 `orphaned` 欄。
+- `OrphanedAdditionalSourceTests`（7 支，App）：兩張清單、脫鉤與垃圾桶作用在「只有附加來源、全部已刪除」、拿掉已刪除的附加來源只動那幾個、不在 git 或未 commit 時拒絕且零寫入、理由必填、動作當下重驗形狀（活著的、整筆 orphan 的、不存在的、外部剛恢復的都拒絕）。
+
+負控七組（反向編輯、`cmp` 確認還原），每組都讓對應的測試轉紅：裁決台的整筆 orphan 判準改回只看主來源、移除動作改成拿掉全部附加來源、拿掉 git 閘、拿掉理由檢查、形狀檢查放寬成「不是完好」、健康清單改回只看主來源、index 欄改回只看主來源。
+
+## 誠實邊界
+
+- 動作只在 App。CLI 與 MCP 沒有 orphan 裁決面（#605 之前就是如此），doctor 只列出。
+- 同一個裁決台上，「與 Zotero 脫鉤」（#605 R1 使用者裁決）不要求理由、也不檢查 git；新的移除動作兩者都要。這個不一致記在 `two-kinds-of-edits` 那一列，要不要補是另一個裁決。
+- 匯入報告的 `orphaned` 仍只列主來源這一趟被標上的 entry；附加來源被刪時列在 `secondarySourceOrphaned`，即使那讓整筆變成 orphan。
+- App 的 SwiftUI 畫面（兩節清單、理由輸入框、結果提示）沒有自動化測試，只有 kit 層的測試與嚴格建置。
+
+---
+
+# 2026-09-29 `migrate-venue-variants` 退場（#567）
+
+## 問題
+
+`migrate-venue-variants`（#422，format 13 → 14 的一次性遷移）用補集規則分類：對「`variant` 為空、`names` 多筆、無時間欄位、`authorized` 非空」的 venue，把 `names − authorized` 全部標成 `variant`。
+
+這個前提在 #554 之後為假。`update-venue --authorize X` 刻意把換下來的舊指定留在 names、未標（D1，使用者 2026-09-12），產物正好滿足上述四個條件。#554 R2 verify 以真 binary 實測：同一筆 venue 在 `--authorize` 之前乾跑印「沒有可分類的 venue」，之後印「將分類 1 筆 → variant: Y」。D1 裁定程式不替呼叫端多說「Y 是異寫」，而這條命令存在的理由就是機械地說那句話。
+
+#554 R15（D41）已讓 `--apply` 一律拒絕，但命令、`@Flag apply` 與乾跑路徑都還在：一個永遠不會成功、看起來卻可用的旗標。live store 的遷移工作已歸零（2026-09-12 乾跑「沒有可分類的 venue」），format 14 早已部署。
+
+## 改了什麼
+
+依 `no-compat-fallback` 第 3 條（退場後刪掉，不留著當保險；先例是 #325 的 `migrate-work-types`）：
+
+- 刪除 `Sources/AkashicStoreIO/VenueVariantMigration.swift`、`VenueCommand.swift` 裡的 `MigrateVenueVariants`、`CLI.swift` 的註冊。
+- 刪除 `Tests/AkashicKitTests/VenueVariantMigrationTests.swift`（三支測試，全部只測這條遷移）；`FormatBumpHintTests` 移除它的目標、`SanitizationBoundaryTests` 移除它的兩個清單項（Error → 文字入口、clip-only sink）。
+- `WriteGateRulings.swift` 移除那一格。`WriteGateRulingsTests` 對執行期命令樹做雙向比對，重量：CLI 葉命令 56、裁決表 56、兩個差集皆空（不寫 19、不閘 17、逐腿 3、過閘 17）。記進 `zero-instance-guards` 第 37 列的量測段。
+- `mcp-cli-parity` CLI-only 表那一列**劃掉、不刪**，寫明退場理由，保留裁決史（同 `migrate-work-types` 列）；同檔另兩處提到它的地方標明已退場。`parity-table-drift` 守衛會檢查劃掉的列不得仍註冊。
+- README、`docs/store-format.md` 的 format 14 那一格、`StoreVersion.bumpHint` 的 doc、`AkashicService` 與兩個測試檔的註解、`venue-entity` spec 兩個 `@trace` 的 code 清單同步。`bumpHint` 仍服務 `migrate-person-identity` 與 `migrate-venues`，保留。
+
+**一併裁掉的：`variant` 的 format 14 寫入閘**（代裁，見下）。`LibraryStore.assertVenueWritable` 原本刻意不對 `variant` 設閘，理由寫在程式註解：它有一條必須跑在 bump 之前的遷移，設閘會讓遷移跑不動；判準是「有沒有 pre-bump 遷移」。#554 R20 的補記寫明這一格留給 #567 一併裁。遷移刪除之後，依同一條判準答案變成「沒有」，所以補上閘：format < 14 且 `variant` 非空即拒，與 `paginated` 的閘同形。format-13 binary 讀到頂層 `variant:` 會原樣保留而不解讀，把異寫法當一般名字顯示、不出聲。format-13 store 零實例（2026-09-29 唯讀量測：live store 的 `store.yaml` 是 format 18）。
+
+## 測試與負控
+
+- 新增 `VenueStoreTests.testVariantWriteRefusedBelowFormat14`：format 13 寫帶 variant 的 venue 被拒、零副作用；不帶 variant 照常可寫；format 14 起可寫。
+- 新增 `VenueVariantWriteTests.testAddVariantIsRefusedBelowFormat14`：服務層 `update_venue` 的 `add_variant` 在 format 13 整個呼叫拒絕、訊息含 14、venue 逐欄不變。
+- 負控一：把閘的條件改成永不成立（`format < 0`），上面兩支各自轉紅（各 2 則斷言失敗，分兩次跑）；每次以備份還原後 `cmp` 逐位元組相同。
+- 負控二：把 `mcp-cli-parity` 那一列的刪除線拿掉，`akashic-guards parity-table-drift` 報「表列了 `migrate-venue-variants` 而它已不在 CLI.swift」；還原後 `cmp` 相同、守衛回到「三面皆同步」。
+- `WriteGateRulingsTests`、`DestructiveTargetGateTests`、`FormatBumpHintTests`、`SanitizationBoundaryTests`、`VenueVariantWriteTests`、`PackageManifestTests` 全綠。
+
+## 誠實邊界
+
+- 一個仍在 format 13、尚未遷移的 store（新 clone 的 store repo、或從別處帶進來的）自此沒有補集遷移可跑。要標異寫，先 bump 到 14，再用 `update-venue --add-variant` 逐筆標——判定型寫入，不再有機械分類。這一條路在 D41 之後本來就已經關了，這裡只是把命令也拿掉。
+- 新的寫入閘也會擋下 format-13 store 上經 `writeVenue` 寫出 `variant` 的操作（`--add-variant`、#565 起合併帶過去的 variant）。`fmt` 不經 `assertVenueWritable`（它只跑 `validate()`），所以不受這道閘管。零實例；訊息指向 bump 到 14。
+- `openspec/changes/archive/` 與舊 changelog 裡的提及是歷史記錄，沒有改。
+
+---
+
+# 2026-09-29 library 有了機器可讀的成員性質，掛錯目錄在寫入時就不寫（#642）
+
+2026-09-24，`akashic-work-references` 往回追一篇種子論文，把 56 筆被引文獻依「掛進種子所屬 library」全部掛了進去，其中一個是 Psychological Methods 的全量目錄。52 筆不是該刊作品，隔天 verify 才發現，已在 store `2f18107a` 移除。根因不在那個 skill：`Library` 只有 key、名稱、描述三個欄位，`setMembership` 只檢查 action、key 格式與 citekey 存在，「這是封閉目錄」只寫在描述的自由文字裡。寫入時擋不下，`validate`／`doctor` 事後也看不出來，唯一的防線是叫模型去讀描述。
+
+使用者的裁定有兩層。2026-09-25（Clarity row 1）：不符規則的條目**不是拒絕、也不是同意後照寫，而是改成正確的再寫**——那 52 筆的正確寫法是不掛。2026-09-28（row 2–4 照提案）：規則型以 store 裡可檢查的資料界定（venue key，可加 type 集合與逐筆排除），外部來源 id 只記來歷；文件型的成員是一筆在庫文件的 `cites`；主題型的依據是使用者的選擇。
+
+## 改了什麼
+
+**資料**：`Library.membership`（`LibraryMembership`：`topic`／`rule(LibraryRule)`／`document(citekey:)`，sum type）。registry 檔多一個 `membership:` 區塊，closed shape：每種性質只收自己的鍵、kind 與 entry type 驗值域、key 文法驗、重複的 `types`／`excluded` 拒讀。缺席＝未標性質。
+
+**store format 升到 21**（整合時改判）：實作時記的是「不 bump」——`membership` 是 registry 頂層的新鍵，舊 binary 走 tolerant-preserve 原樣保留。但保留不等於遵守：舊 binary 的 `library add` 不查規則，對規則型與文件型 library 照樣寫進不符的成員，而且不會出聲。`StoreVersion` 的判準表對這個形狀已經有兩個先例（format 5 的 `authorized`、format 18 的附加 Zotero 來源，都是頂層新鍵、都 bump），所以整合時照先例升到 21，這是 Claude 代裁，使用者可以翻：在 live store 的 marker 升上去之前，把 `supported` 改回 20、拿掉寫入閘即可。寫入閘（`LibraryStore.assertLibraryWritable`，門檻 `StoreVersion.libraryMembershipFormat`）只擋規則型與文件型；主題型不帶規則，舊 binary 的行為與新語意相同，不閘。
+
+**判定只有一份**：`LibraryMembershipCheck`（AkashicCore）。規則型要一條指向規則 venue 的 `.key` 邊（只有未歸戶 literal 的，判「查不出」、指路 `resolve-venues`）、type 在集合內、不在排除清單；文件型要被文件的 `cites` 列到，文件不在庫或 citekey 重複就一律不符。CLI、MCP、App 三個寫入面與 `validate`、`library check`、`library list` 都問它。
+
+**寫入面**（CLI `library` 與 MCP `akashic_libraries` 同一條 service 路徑）：
+
+- `create` 要求 `--kind`／`kind`，規則指涉的 venue 或文件要在庫。
+- 新增 `set-kind`（標既有 library 的性質與規則，唯一改寫 registry 檔的路徑 `LibraryStore.updateLibrary`）。現有成員不符新規則時列出來，**不自動移除**。
+- 新增 `check`（唯讀，列出不符規則的成員與原因）。CLI 不截；MCP 受 `candidateByteBudget`，以 `total`／`truncated` 揭露。
+- `add` 對規則型與文件型逐筆比對：符合的寫、不符的不寫並說原因（`skipped`），回報帶依據（`basis`）。**未標性質的 library 拒絕 add、零寫入**。remove 不查依據。CLI 全部不符時非零結束；MCP 照常回成功，由呼叫端讀 `written`／`skipped`。
+- `list` 帶性質、規則與不符數（CLI 每個 library 多印一行依據）。
+- App 的加入動作走同一份判定；選單標出性質（主題型／規則型／文件型／未標性質）。
+
+**看得見既有的錯誤**：`Library.validate()` 對未標性質報 per-record warning；跨記錄 warning 報規則指向不在庫的 venue、文件不在庫或 citekey 重複、以及不符規則的既有成員（每個 library 一則，點名前 5 筆，指路 `library check`）。warning 不是 error：成員關係錯了不毀資料，error 會擋下不相干的改名與合併。
+
+**新的關係邊**：規則的 venue、排除清單與文件是 `entity-backlink-completeness` 的第 16 條邊（`Library.membership`，正典側是 library）。規則不隨改名與合併遷移，所以 `rename` 對被規則指涉的 citekey、work 合併對被指涉的被併者、venue 合併對被規則以 venue 界定的被併者一律拒絕、零寫入，訊息指路 `library set-kind`。
+
+## 測試與負控
+
+新增 `LibraryMembershipRuleTests`（10）、`LibraryMembershipStoreTests`（8）、`LibraryMembershipServiceTests`（10），`CLIIntegrationTests` 加 4 支、`AppLibraryMembershipTests` 加 2 支。既有測試裡建 library 的地方補上 `kind: topic`；`RefuseIfNewerGateTests` 那支補上 `--kind topic`，否則它會因為缺 `--kind` 而通過、測不到 marker 閘。
+
+負控 12 組，反向編輯後各自轉紅、還原後 `cmp` 相同：拿掉排除清單的比對、拿掉 type 比對、add 不跳過不符的、拿掉未標性質的拒絕、create 不要求 kind、拿掉跨記錄 warning、拿掉 rename／work 合併／venue 合併的守衛、拿掉 membership 的未知鍵拒讀、App 不比對、CLI 全部不符時不非零結束。
+
+## 規則與文件
+
+`mcp-cli-parity`（`akashic_libraries` 列）、`two-kinds-of-edits`（`library add` 列改寫、加 `library set-kind` 列：程式編輯）、`entity-backlink-completeness`（第 16 條邊、不得儲存兩項）、`WriteGateRulings`（`library set-kind` 不閘、`library check` 不寫）、`BacklinkRatchetData`、`docs/store-format.md` §2.9、`plugin/rules/source-of-truth-over-consent.md` 的誠實邊界、`akashic-venue-works` 的匯入序（目錄 library 改成規則型、排在 `resolve-venues` 之後建與掛）、README。
+
+## 誠實邊界
+
+- **部署之後，live store 的 4 個 library 全部是未標性質**（2026-09-29 讀取量測），`library add` 對它們一律拒絕，直到有人 `set-kind`。標成規則型或文件型要先把 marker 升到 21（CLI、akashic-mcp、App 全部升級之後）；主題型不需要。Psychological Methods 目錄可以直接標成規則型（`--venue psychological-methods --type periodical-article`，1,344 筆成員全部符合）。另外三個依描述是文件型，但它們的文件不在庫，標不上文件型；要先建那筆文件，或由使用者決定性質。
+- 工具只比對，不判定：venue 沒歸戶的作品判「查不出」而不寫；文件自己沒登記 `cites` 的，判不是成員。
+- 目錄完整性（符合規則卻不是成員的作品）不在本次的檢查裡。live store 有 8 筆 Psychological Methods 的 periodical-article 不在目錄裡。
+- `excluded` 只做排除，不做「額外收錄」。提案寫的是「逐筆明列的例外」，這裡依描述「附錄等依裁決排除」讀成排除方向，並把欄位命名成 `excluded` 讓方向寫在資料裡。
+- `akashic-work-references` 的 D5（往回追怎麼掛 library）要改成讀 `kind` 而不是讀描述，那個目錄由另一個工作線持有，這次沒有動。
+
+---
+
+# 2026-09-29 存進 store 的全文連得回條目了（#614）
+
+store-format §2.4.1 讓 work 以 `akashic.sources` 攜帶 digest 清單，宣告「這些已儲存的內容是本作品的副本」（#223）。
+但**沒有任何 CLI 或 MCP 入口寫得進它**：`store-source` 只把位元組與取得記錄存進 `sources/`，`enrich` 的 `sourceDigest`
+寫的是欄位層級的 reference（值 ← 證據，不是作品 ← 副本），`link` 只管 cites／related。`akashic-fetch-fulltext`（#613）
+取回並驗證過的 PDF 因此只能停在 `sources/`，它是哪一篇只記在回報表裡；替代路徑只剩寫一支走編碼器的一次性 Swift 程式。
+
+## 改了什麼
+
+**`update-entry` 的第二條腿，兩面同契約**：CLI `update-entry <citekey> --add-source <digest> [--apply]`，
+MCP `akashic_update_entry` 的 `add_sources`，同走 `AkashicService.updateEntry`（`Sources/AkashicMCPKit/EntryUpdate.swift`）。
+
+- **落地不是判定**：「這份 PDF 是這篇」在上游判（`akashic-fetch-fulltext` 的驗證：頁數、首頁標題、DOI），證據隨
+  `store-source` 的 note 記在 `sources/index.jsonl`。本面收已判定的 (citekey, digest)，`two-kinds-of-edits` 的程式欄。
+- digest 必須合法：`isValidDigest`，空內容的 digest 以 #654 的原句拒絕（訊息說「0 byte」而不是「形狀錯」）。
+- **每個要新加的 digest 都要已經在本機 `sources/`、而且 index 有它的取得記錄**（已連過的是 no-op、不檢查——別台 clone 上
+  `sources/` 本來就可能不在）。新的 `LibraryStore.sourcePresence(digests:)`
+  逐個回報四種狀態：在且有記錄／本機沒有／孤兒 blob（有位元組、沒有取得記錄）／shard 讀不到（讀不到不等於缺席，#265）。
+  index 有無法解析的行、而這個 digest 不在可解析的行裡時擲錯——它的條目可能就在壞掉的那一行（與 `storeSource`
+  對同一情形 fail-closed 同一條理由）。`scanIndex` 多回傳每個 digest 第一列的字串欄位，三個消費端共用一份解析。
+- 本機沒有、孤兒 blob、shard 讀不到、index 壞到判不出來、同一次重複、一次超過 200 個——**整批拒絕、零寫入**，逐個說原因。
+- **add-only、冪等**：已在 `akashic.sources` 的列在 `sourcesAlreadyPresent`，沒有新東西就不寫；新的追加在後、既有的不動。
+- 走編碼器（`writeEntry`；format ≥ 9 的閘在那裡），乾跑也跑 `preflightWrite`（唯讀）。**預設乾跑**，`--apply`／
+  `dry_run:false` 才寫；CLI 的 `--apply` 過目標 store 確認閘（`update-entry` 那一格已裁決過閘）。
+- 報告逐個帶 index 的取得記錄（`origin`、`mediaType`、`retrieved`、`acquisition`、`note`），乾跑時用來確認是哪份內容。
+- **不與 `--remove-field` 組合**：一個是判定（理由只進報告、要 git 閘）、一個是落地，混在一次呼叫裡報告與閘的語意也混在一起。
+
+`akashic-fetch-fulltext` 的 SKILL.md 從「還不能」改成第 5 步「連結回記錄」：只連驗證通過（或經人確認）的那幾篇，先乾跑再實寫。
+
+## 測試與負控
+
+- `EntrySourceLinkTests` 8 支：乾跑帶取得記錄且零寫入；實寫走編碼器、冪等（第二次位元組不變）、追加在後、其餘欄位不動；
+  已連過的 digest 在本機沒有位元組時仍是 no-op；
+  本機沒有拒絕；孤兒 blob 拒絕；index 壞掉時判不出來拒絕、可解析的行上的仍判得出來；五種輸入錯整批拒絕零寫入
+  （大寫 hex、URL、空內容 digest、重複、第二筆本機沒有）與兩腿組合拒絕；無法唯一定位拒絕。
+- `UpdateEntryCLITests.testAddSourceLinksStoredContent`（真 binary）：乾跑印取得記錄且不寫、`--apply` 寫、再跑是 no-op。
+- `StdioE2ETests.testUpdateEntryDefaultsToDryRun` 多一段：`add_sources` 接到服務。
+- `ServiceArgvExitCodeTests.testUpdateEntryArgvChecks` 多四格：digest 形狀、空內容 digest、重複、兩腿組合，exit 64。
+- 先寫測試：新簽章編不過，再加一個忽略參數的簽章，七支全紅，才實作。
+- 負控（反向編輯、`cmp` 確認還原）：拿掉存在性閘、拿掉冪等過濾、乾跑也寫、報告不帶取得記錄、兩腿放行組合、拿掉空內容
+  digest 的專屬訊息、拿掉 index 壞掉時的擲錯、MCP 不接 `add_sources`、CLI 送錯的 digest——每一個都讓對應的測試轉紅。
+
+## 誠實邊界
+
+- 「必須在本機」只是寫入當下的閘。`sources/` 不進 git，別台 clone 讀到這條連結時內容可能不在——那照常載入、可回報缺席
+  （§2.4.1；`akashic validate` 的「本機缺承重存檔」）。
+- **沒有移除腿**：連錯了只能手改 YAML。issue 只要求 add-only；移除面要不要有、要不要套移除面一族的裁決，另裁。
+- 驗證的證據只以 `store-source` 的 note 記在 index，store 裡沒有一筆「這份是這篇」的判定記錄——`akashic.sources`
+  沒有放判定的位置，加它要改 store format。
+- `entity-backlink-completeness` 的關係邊封閉列舉（15 條）沒有 `Entry.akashic.sources → sources/ 的內容` 這一條；它自
+  #223（format 9）就存在，本 change 只是第一次有了寫入面。表要不要補一列留給整合者裁決。
+
+## 規則
+
+`mcp-cli-parity` 的 `akashic_update_entry` 列補 #614 那一段；`two-kinds-of-edits` 加一列（程式編輯）；
+`WriteGateRulings` 的 `update-entry` 格註解補 `--add-source`；`docs/store-format.md` §2.4.1 記寫入端。
+
+---
+
+# 2026-09-29 錯的 `fields` 值刪得掉了（#544）
+
+21 筆 work 的 `abstract` 不是摘要，是 Crossref 的錯誤頁（「This DOI is not currently attached to any metadata records…」）。
+2026-09-29 唯讀量測 live store：恰 21 筆含這段樣板，都以它開頭，其中 0 筆帶 `fields.abstract` 的來源 reference。
+同族另有兩筆（#544 的 comment）：`anon2014entry` 的 `journaltitle` 是補助計畫名稱「科技部大專生研究計畫」、`anon2011entry`
+的 `publisher` 是總統令字號「華總一義字第10000015611號」，兩筆各自推導出一條永遠歸不了戶的 literal venue 邊。
+
+根因不在資料，在寫入面：**沒有任何面刪得掉一個 `fields` 的值**。`enrich` 只補不存在的鍵、`create-entry` 是建檔、
+`import-zotero` 整份替換 `fields` 但只對 Zotero 來源的記錄有效，唯一的路是手改 YAML。
+
+## 改了什麼
+
+**新的寫入面，兩面同契約**：CLI `update-entry <citekey> --remove-field <鍵>=理由 [--apply]`，MCP `akashic_update_entry`
+（`citekey`、`remove_fields`、`dry_run`），同走 `AkashicService.updateEntry`（`Sources/AkashicMCPKit/EntryUpdate.swift`）。
+MCP 工具 32 → 33。
+
+- **它是判定**：「這段文字不是這篇的摘要」要讀內容才知道。理由必填、至多 4,096 位元組。
+- **理由只進報告**（`fieldRemovals`，全文不截斷），不寫進 store、不改 store format，實跑要求那筆 work 檔已 commit、乾淨
+  （`assertRecordsRecoverable`）。這是使用者 2026-09-27 對移除面一族（#588／#572／#586）的裁決。#544 的 body 寫的是
+  「留記錄、形狀取自 #450」，那是 09-09 的預期，早於裁決；這裡照裁決。
+- **預設乾跑**：CLI `--apply`、MCP `dry_run: false` 才寫，比照 `enrich`（#614 要求同一個工具的另一條腿乾跑預設，一個工具
+  一種預設）。乾跑不需要 git；乾跑也跑寫入前的內容檢查（`preflightWrite`，唯讀），所以乾跑說可以時實跑不會在內容閘上被拒。
+  CLI 的 `--apply` 過目標 store 確認閘（`WriteGateRulings` 的 `update-entry` 格）。
+- **指向被移除鍵的 `fields.<鍵>` reference 一併刪除**，逐鍵回報筆數（`referencesRemoved`）。留著它，那筆 reference 的語意會
+  從「值出自這份來源」安靜地翻成 #517 的負結果「查過了、這份來源沒給」，而那不是任何人判定過的事。與 #588 `remove_issn`
+  刪掉 `field: issn` provenance 是同一個處置。
+- 被移除的值在報告裡只印前 300 字與位元組數（`value`／`valueBytes`），全文在 git 的移除前副本裡。
+- 整批拒絕、零寫入：缺 `=`、鍵空白、理由空白或過長、同一鍵兩次、鍵不在 `fields` 裡（逐字比）、一次超過 200 個。
+  work 不存在或無法唯一定位（`unlocatableCitekeys`）時拒絕。
+- 由被移除的值推導出來的 literal venue 邊**不動**，列在 `venueEdgesFromRemovedValues` 並指向
+  `resolve-venues --drop-venue`（#572）——刪邊是另一個判定。欄位移除之後 `migrate-venues` 不會再推導出它們。
+- 主來源是 Zotero 的記錄附 `zoteroNote`：日後 pull 若更新這筆（Zotero 端有改、或對映演進）會整份替換 `fields`、把值帶回來。
+
+**上游**：`akashic-venue-works` 的 `ndjson-abstracts-to-proposals.py` 對以 Crossref 無 metadata 樣板開頭的摘要略過並具名
+（`crossref-no-metadata`）。這是既有檔的 bug 修正（它把 HTTP 200 的錯誤頁當成摘要），不是新功能。
+
+## 為什麼這不違反 `lossless-intake`
+
+那條規則管的是**進來的那一刻**：來源給了什麼就收什麼，匯入時不得靜默丟棄。本面是事後的更正——一個人讀過值之後判定它不是
+來源給這個欄位的資料。#544 的 21 筆本身就是那條規則的反面：收了不是來源給的東西（錯誤頁被當成摘要）。那條規則在意的兩件事，
+本面都守著：**不靜默**（理由必填、逐欄回報、值的前段印在報告裡），**不讓資訊不可回復**（移除前的檔在 git，實跑前驗過）。
+
+## 測試與負控
+
+- `EntryFieldRemovalTests` 10 支：乾跑零寫入且不需要 git；實跑刪值與它的 `fields.<鍵>` reference、別的 reference 與欄位不動、
+  理由全文、值只印前段；未 commit 拒絕零寫入；不在 git 裡拒絕；九種輸入錯整批拒絕零寫入（含「第一筆合法、第二筆壞」）；
+  不存在與無法唯一定位拒絕；venue 邊具名但不動；同值仍可推導時不列；Zotero 來源附註。
+- `UpdateEntryCLITests` 2 支（真 binary）：預設乾跑且乾跑不經閘；`--apply` 未指名目標被閘擋、指名之後照常寫。
+- `StdioE2ETests.testUpdateEntryDefaultsToDryRun`（真 binary）：不帶 `dry_run` 是乾跑；`remove_fields` 給成字串整個拒絕。
+- `ServiceArgvExitCodeTests.testUpdateEntryArgvChecks`：四種參數錯 exit 64、早於開 store。
+- `plugin/tests/ndjson-abstracts-to-proposals.py`：fixture 多一列錯誤頁，略過理由 `crossref-no-metadata`。
+- 負控（反向編輯、`cmp` 確認還原）：拿掉 reference 的連帶刪除、拿掉 git 閘、乾跑也寫、拿掉 venue 邊提示、理由截在 200、
+  同鍵兩次放行、鍵不存在放行、MCP 的 `dry_run` 預設改 false、拿掉 CLI 的閘、CLI 預設改實跑、拿掉 adapter 的略過——
+  每一個都讓對應的測試轉紅。
+
+## 誠實邊界
+
+- 本面不回頭改 live store：那 21 筆與兩筆的移除要使用者跑（先 commit store，`update-entry … --apply`，再 commit 並把理由寫進
+  commit message）。兩筆的 literal venue 邊另用 `resolve-venues --drop-venue` 刪。
+- 被移除的 `fields.<鍵>` reference 沒有工具面取回，只在 git。
+- 鍵逐字比對：打錯大小寫就是「沒有這個鍵」，不猜。
+- adapter 的略過只認這一個樣板的開頭；別的錯誤頁樣式照樣會被當成摘要，要讀過才知道。
+
+## 規則
+
+`mcp-cli-parity` 加 `akashic_update_entry` 一列（33 工具）；`two-kinds-of-edits` 加一列（AI 編輯，store 內不留 verdict
+是有記錄的不兌現）；`WriteGateRulings` 加 `update-entry` 一格（過閘）；`docs/store-format.md` §3.5 記移除端。
+
+---
+
+# 2026-09-29 C2c（#654）與 #578 的 R1 驗證修正
+
+兩組驗證的狀況：
+- 各 5 席回報，沒有 HIGH。
+- devil's advocate 那一席兩組都沒跑完：撞上 Opus 的週用量上限。之後改用 sonnet 補跑，結果另記在驗證報告。
+
+這一輪修掉兩個 MEDIUM、兩個 LOW、一個 INFO。
+
+## #654
+
+- **MCP 面的 `update_person` 仍先讀 store 才驗欄位參數**（Codex，MEDIUM）。
+  - #654 讓只看參數的檢查在讀 store 之前跑，CLI 在 `validate()` 呼叫 `checkUpdatePersonFields`。服務方法 `updatePerson` 本身卻沒有呼叫它。
+  - 結果：MCP 呼叫端帶一個不認得的欄位加一個不存在的 person 時，先拿到「找不到 person」，參數錯誤被蓋掉。
+  - 改成在 `store.load()` 之前呼叫同一個函式。
+- **org 腿的形狀檢查排在長度上限之前**（logic，LOW）。
+  - `parseOrgIDSpecs` 逐筆先跑形狀檢查、再擋長度，超長的輸入要先被掃一遍才被拒。
+  - 改回先長度後形狀。整批的形狀檢查在讀 store 之前已經跑過，這裡的順序只影響成本，拒絕的集合不變。
+
+## #578
+
+- **測試的讀行 helper 是阻塞讀**（Codex，MEDIUM）。
+  - `FileHandle.availableData` 對 pipe 是阻塞呼叫。子行程開著 stdout 卻不輸出時，它會一直等，迴圈的 10 秒期限永遠輪不到檢查。那支位元組預算測試本該最先失敗，卻會掛到 CI 自己的逾時。
+  - 改成以 `fcntl` 設 `O_NONBLOCK`、用 `read(2)` 輪詢。
+- **兩份讀取迴圈**（logic，LOW）：`readResponse` 與 `readRawLine` 各有一份，而且都會丟掉同一次讀到的第二行。
+  - 讀行只剩 `readLine` 一份，`readResponse` 呼叫它再解析。
+  - 讀到的第二行留在 `pending`，給下一次用。
+- **issue 要的是「源碼掃描守衛」，交付的是真 binary 量測**（requirements，MEDIUM）。
+  - 這是刻意的替代：呼叫端付的是 server 實際送出的那一行。源碼字串字面的加總量不到 input schema 的結構與 JSON 編碼，也會把不在那一行裡的字串算進去。
+  - 先前沒有寫出來，現在寫進 `mcp-cli-parity` 那一段。
+- **doctor 描述裡「CLI 同，只是不另截 20 則」容易讀反**（logic，INFO）。改成「CLI validate 每筆一樣至多 20 則，只是不把總則數截成 20」。
+
+## devil's advocate 補跑之後（兩組都 6/6 席）
+
+DA 那一席改用 sonnet 補跑完成，兩組各多出幾項，這一輪一併修掉。
+
+**#654**
+- **`update-person` 的 references 在參數階段與 `--dry-run` 都收下空 digest（以及形狀錯的 digest）**（MEDIUM）。
+  - `appendReferences` 用不驗證的 init 組 reference，digest 只在寫入閘的 canary 驗。結果是乾跑說「會改」，真跑以 exit 1 被擋，乾跑成了謊言。
+  - 改走 `ProvenanceReference` 的平面 init，也就是 YAML decode 的同一個驗證入口。CLI 因此回 64，MCP 在讀 store 之前就拒絕，乾跑也說實話。
+- **第 1 項（Reference* 歸類）沒做，延後只寫在散文**（MEDIUM）。另開 #671，在它的 `### Blocking` 寫明等 #617 釋出那三個檔；`RuntimeFailure` 的 doc 改指 #671，不再寫「另一個 session」這種會過期的事。
+- **MCP schema 與 CLI help 只說 digest 是 sha256:64hex**（LOW）。13 處描述補上「0 byte 內容的 digest 拒收」：MCP 7 處、CLI 6 處。
+- **收緊載入謂詞沒有自己的 format bump**（LOW）。`zero-instance-guards` 第 41 列補一段部署視窗：
+  - 舊 binary 仍收空內容 digest，它寫進共用 store 的記錄會被新 binary 隔離。
+  - format 21 的 marker 升上去之後，舊 binary 整個拒開 store，視窗隨之關閉。
+
+**#578**
+- **`resolve_people` 的描述把「其他腿該筆略過」寫成通則**（MEDIUM）。split_author／un_split／drop_author／attribute_org 實際是整批拒絕，改成逐腿點名。「無法唯一定位」的三類原因也寫出來：key 重複、與另一筆共用 id、檔案寫入時一定會被拒。
+- **`resolve_venues` 的 undecided 漏了 venue key 重複也會略過**（#670）。補上。
+- **預算的推導對不上出貨樹**（MEDIUM）。
+  - 39,164 是補上 #670 兩個旗標的描述之前量的；`ee29fe47` 出貨時實測 39,285。照裁決的公式，39,285 會得 50,000，超過單一 MCP 輸出的 48 KiB。
+  - 預算維持 49,000（較嚴、且在 48 KiB 之下），規則與測試註解照實寫出兩個數字，待使用者確認。
+  - 2026-09-29 的樹（33 個工具）實測 43,021 bytes。
+- **被移到 CLI help 的細節，有幾處 MCP 呼叫端讀不到**（LOW）。
+  - judge 補回 #648 的拒絕類別：寫入前整個寫入集合先驗，寫出後超過 8 MiB 即整批零寫入。
+  - `add_names` 的四個回應鍵各寫一句意思。
+  - 描述與 payload 鍵的守衛只涵蓋 `resolve_people`，這一格記為後續，不在這一輪擴。
+
+## 測試與負控
+
+- `ServiceArgvBeforeStoreTests` 加兩格：`updatePerson` 帶不認得的欄位、帶不合法的 ORCID，沒有 store 時要拿到參數錯誤。修之前兩格都紅，拿到的是「找不到 person」。
+- `StdioE2ETests` 加兩支：
+  - `testLineReaderTimesOutWhenThePeerStaysSilent`：`/bin/sleep 30` 開著 stdout 不輸出，期限 0.5 秒，要在 5 秒內以逾時結束。
+  - `testLineReaderKeepsTheSecondLineOfOneRead`：一次到達兩行，兩行都拿得到。
+- 負控兩組（反向編輯、還原後 `cmp` 相同）：
+  - 讀取改回阻塞：逾時那支失敗。子行程 30 秒後結束時以 EOF 收場，而不是逾時。測試關掉父行程的寫端，所以不會永遠掛住。
+  - 丟掉第二行：兩行那支失敗。
+- `ServiceArgvBeforeStoreTests` 再加三格：retrieval 帶空 digest、帶形狀錯的 digest、judgement 的 rests_on 帶空 digest，沒有 store 時都要拿到參數錯誤。修之前三格都紅（紅測試跑出 3 個失敗）。負控：retrieval 改回不驗證的 init，兩格轉紅，還原後 `cmp` 相同。
+- `StdioE2ETests` 17 支、`ServiceArgvBeforeStoreTests`、`ServiceArgvExitCodeTests`、org 未決與判定、消毒兩支守衛，共 112 支全綠。
+
+## 不修的
+
+- **#654 的第一項**（`Reference*` 三個檔的 exit code 歸類）這一輪仍不做：那三個檔還在 #617 手上。已拆成 #671，Blocking 寫明等 #617 釋出，#654 自此只剩已完成的兩項。
+- `mcp-cli-parity` 對 #654 的契約變更用一段概括、不逐列重述（requirements，INFO）。這與本檔既有寫法一致，不改。
+
+---
+
+# 2026-09-29 batch10 第二批驗證（C2a、C2b）的修正（#575、#641、#648、#581）
+
+兩批 cluster 驗證，每批 6 席：
+- C2a：#657、#658、#575、#655
+- C2b：#581、#648、#641
+
+C2a 有 1 個 HIGH（#575），C2b 有 2 個 HIGH。這三個 HIGH 加上兩個 MEDIUM，本輪全部修掉；另有 1 項 LOW 與 1 項 INFO 記錄、不改。
+#657、#658、#655 沒有發現（C2a 另報的 dismiss-divergence 已由 `74a599f2` 修掉）。
+
+## 改了什麼
+
+- **#641：兩筆都還是 legacy 的 person 共用同一個 id**（Codex，HIGH）。目的檔 `entities/<id>.yaml` 此刻不存在，load 對每一筆的 #631 檢查各自通過；第一筆搬進去之後，第二筆才在寫入當下撞上它，preflight-then-write 就在中途撕裂。load 現在另外跨記錄比 legacy 那一段的 id，把兩筆都標成寫入時會被拒（`fileSituation.unwritableReason`），理由點名另一筆與那個 UUID。
+  - 這仍是 `unlocatablePersonKeys` 的第 2 類，不新增類別。它的 doc 原本論證「共用 id 必然有一筆在 `entities/`」，對兩筆都在 legacy 的情形不成立，這一條已補上。
+  - 住在 `entities/` 的一筆與 legacy 共用 id 時，目的檔已存在，既有檢查照舊擋下 legacy 那一筆。
+- **import-wos 的寫入迴圈沒有 preflight**（DA，HIGH）。先前逐列寫入、沒有收容：第 N 列在寫入當下被拒（#648 的讀取上限，或任何寫入閘）時，前 N−1 列已經落盤，報告也隨 throw 丟掉，和 #641 是同一個撕裂形。現在先收集整個寫入集合，逐筆 `preflightWrite` 全部通過才寫；任一筆不過即擲出、零寫入，錯誤訊息具名那一筆。
+- **authorize-names 同樣缺 preflight**（DA，MEDIUM）。#641 只擋了無法唯一定位那一類；一筆指定之後超過讀取上限的 person，仍會在中途被拒，而前面的指定已落盤、marker 沒 bump。寫入前先對整個寫入集合 `preflightWrite`。
+- **#575 repair-venue-names 的寫入前置是手寫的子集**（Codex、regression、DA，HIGH）。它只做了 `assertVenueWritable` 與不帶 `replacing:` 的 encode，少了 #631 的目的檔檢查。改成直接呼叫 `store.preflightWrite(v)`：這就是 `writeVenue` 在寫入當下跑的全部前置，同一件事只有一份描述。
+  - **誠實邊界**：已載入的 venue，目的檔就是它自己，所以這兩條路徑只在「載入之後、寫入之前」檔案被換掉的競態下才會分岔。這一格沒有辦法用行為測試重現，修的是一致性。
+- **#581 的 `truncated` 不反映單則被截**（Codex，MEDIUM）。先前只有整則被 48 KiB 預算省略時才設 true；一則超過 1,000 字元的訊息被截短，呼叫端卻以為拿到了全部。截短抽成 `AkashicService.detailMessage`，回傳訊息與「有沒有截」，有截就設 `truncated`。今天各族的訊息在產生端就已截過（實測 268／368 字元），這一格守的是未來的訊息。
+
+`zero-instance-guards` 第 39、40 列同步寫明這兩件事：
+- 三個漏掉的多檔寫入者現在都先 preflight，先前的誠實邊界沒有列它們，是漏看、不是裁決。
+- 兩筆 legacy 共用 id 的處置。
+
+## 記錄、不改
+
+- **`plannedWrite` 四種型別的檢查順序不一致**（logic、DA，LOW）。Entry 先查 #631 目的檔再 encode；其他三種先 encode 再查目的檔。兩道檢查互相獨立，任一道擲出都是零寫入，差別只在「同時違反兩者時先報哪一個」。
+- **驗證用的 diff 含了不屬於本 cluster 的 hunk**（regression，INFO）。這是產生 diff 時把整段 batch10 範圍一起包進去的產物，不是實作的 scope creep。
+
+## 測試與負控
+
+新增 4 支測試：
+- `LoadTimeUnlocatableTests.testTwoLegacyPeopleSharingAnIdentifierAreBothUnlocatable`
+- `testWoSImportWritesNothingWhenAnyRowWouldBeRefusedOnWrite`：第二列的摘要超過讀取上限，第一列不得先落盤。
+- `testAuthorizeNamesWritesNothingWhenAnyPersonWouldExceedTheReadLimit`：z-person 的檔恰等於上限，指定只多 3 個位元組就超過。
+- `RecordIssueDetailTests.testDetailMessageDisclosesClipping`
+
+負控四組同時注入，對應的四支測試各自轉紅：
+- 跨記錄 id 比對的門檻改成 99
+- import-wos 改回逐列寫
+- 拿掉 authorize-names 的 preflight
+- `detailMessage` 恆回 false
+
+以反向編輯還原，並以 `git diff` 核對。
+
+相關 suite（LoadTimeUnlocatable、RecordIssueDetail、VenueNameRepair、WoS、AuthorizedName、WriteReadLimit 與橫切守衛）0 失敗；`run-guards.sh` rc=0。
+
+---
+
+# 2026-09-29 batch11 整合：format 21、關係邊表第四次補列、零實例表第 43–47 列
+
+batch11 由六個分支各自實作，整合在同一條分支上接起來：
+- venue：#565、#567
+- 文件：#595、#599（只落 repo 規則那一半）
+- refs：#587
+- zotero：#607、#610、#609
+- entry：#544、#614
+- library：#642
+
+各分支的內容見各自的 changelog。這一份只記整合時才看得到、或整合時改判的東西。
+
+## store format 升到 21（#642，整合時改判）
+
+#642 的實作記的是「不 bump」：`membership` 是 registry 頂層的新鍵，舊 binary 走 tolerant-preserve 原樣保留。實作 agent 自己也標了「請整合者確認」。
+
+整合時照 `StoreVersion` 判準表的先例改判成 bump。format 5 的 `authorized` 與 format 18 的附加 Zotero 來源都是頂層新鍵，也都 bump 了，理由相同：保留不等於遵守。format-20 binary 的 `library add` 不查規則，會對規則型與文件型 library 照樣寫進不符的成員，而且不會出聲。
+
+- `StoreVersion.supported` 從 20 改成 21，另設門檻常數 `libraryMembershipFormat = 21`。
+- 寫入閘 `LibraryStore.assertLibraryWritable`：`writeLibrary` 與 `updateLibrary` 都過它，對 format < 21 拒寫規則型與文件型。
+- 主題型不閘。它不帶規則，舊 binary 的行為與新語意相同；擋它只會讓 format 20 的 store 連主題型都建不了，換不到任何保護。
+- 同步改了：版本表的 21 那一列、§2.9、README、`plugin.json`／`manifest.json`、兩處釘住 20 的測試、`library` 命令的說明。
+
+這是 Claude 代裁，使用者可以翻。翻的辦法是：在 live store 的 marker 升上去之前，把 `supported` 改回 20、拿掉寫入閘。
+
+## 關係邊表：第四次不封閉
+
+`entity-backlink-completeness` 的表在兩條分支上同時長出「第 16 條」：
+- library 分支的 `Library.membership`
+- entry 分支補上的 `Entry.akashic.sources`：#223 起就在 store 裡，表從來沒列過
+
+整合時照合進來的順序編號：`Library.membership` 是第 16 條，`Entry.akashic.sources` 是第 17 條。表頭改成 17 條。
+
+欄位棘輪 `BacklinkRatchetData` 早就把 `Models.sources` 列在「已裁決」裡，只是當時裁成「不是邊」。棘輪確保每個欄位都被看過，不確保看的人答對。這次把它加進 `edgeTypes`，失敗史的第四次那一段也照實改寫。
+
+## 零實例表第 43–47 列
+
+各分支依共用守則沒有自己加列（多個分支會撞列號），整合時依序加入：
+
+| 列 | 來源 | 內容 |
+|---|---|---|
+| 43 | #565 | 合併把沿革安靜拿掉 |
+| 44 | #567 | variant 的 format 14 寫入閘 |
+| 45 | #587 | venue 通用 references 的上限 |
+| 46 | #610 | 同一個 Zotero 來源被多筆 entry 宣稱 |
+| 47 | #642 | library 成員規則的 warning |
+
+每列都有量測腳本。`zero-instance-rows-audit` 與 `measured-numbers-audit` 都綠。
+
+## 其他
+
+- 受保護清單棘輪收進新的規則檔 `upstream-first-bibliographic-updates.md`（#599）。它在 CLAUDE.md 的 Rules 表裡有讀者，棘輪現為 71 條。
+- README 的工具數改成實測 33。另有一處「31 tools」改成指向工具面那一段，不再複述數字。
+- `akashic-verify-venue` 的誠實邊界原本寫「寫錯了沒有移除面、也沒有重號偵測面」，這在 #588 之後已經不成立。改成指向 `--remove-issn` 與 `validate` 的重號 warning，並寫明偵測面看不到的那一格：號只掛在錯的那一本時。
+- `UpdateEntryCLITests` 改用 `scrubbedGitEnvironment`，並登記進 `GitSpawnHygieneTests` 的稽核清單。
+
+## 測試與負控
+
+新增 `LibraryMembershipFormatGateTests`（3 支）：
+- `supported` 與門檻都是 21
+- format 20 的 store 拒寫規則型與文件型、零寫入，改寫路徑同一道閘，主題型與未標性質照寫
+- format 21 的 store 三種都收
+
+負控：門檻放寬一格，6 個斷言失敗；還原後以 `cmp` 確認逐位元組相同。
+
+整合後第一次全套跑出 2 支紅（`CLIIntegrationTests` 的文件型 library 兩支，共 9 個斷言），其餘 3,574 支全綠。紅的原因是新閘擋得對：那組 fixture 是 legacy 佈局的 format 1 store。改成測試開頭先跑 `akashic migrate` 遷到當前 format，檔案路徑改成 `entities/<uuid>.yaml`，兩支轉綠。
+
+`run-guards.sh` rc=0。
+
+## 升級前置（使用者動作）
+
+- CLI、akashic-mcp、App 三個 binary 全部升到 v21 世代之後，才把 live store 的 `format:` 改成 21；marker 升上去之前不要 push store repo。
+- live store 的 4 個 library 都還沒標性質。標成規則型或文件型需要 format 21，主題型不需要。
+
+---
+
+# 2026-09-28 寫入不再寫出讀不回來的檔；judge／refute 的理由有上限（#648）
+
+讀取路徑的位元組上限是 8 MiB（`AliasEventBudget.maxBytes`），超過的檔在載入時被 quarantine：那筆記錄從所有面消失，指向它的 key 全部懸空。#645 的預警（讀取上限的一半）只在讀取面計算，管得到漸進的增長，管不到一次寫入從門檻之下直接跳過上限。#648 問的是這一步：寫入路徑的 encode canary 以 `isWritePath: true` 放寬到 2 倍，而 judge／refute 的理由沒有長度上限。
+
+使用者 2026-09-28 裁決兩件都做：(a) 寫出的結果超過讀取上限即拒絕、零寫入，2 倍只留給不增長的改寫；(b) judge／refute 的理由與未決腿同一個上限。
+
+## 先量出來的事：issue 的前提有一半不成立
+
+「寫得進去、讀不回來」在 encode 層不會發生。encode 在外層 canary 以 2 倍放行之後，緊接著做語意讀回（`decode(out)`），而那一步一直以 1 倍擋著——超過 8 MiB 的產物從未落盤，只是被一句不具名的 `fileTooLarge` 擋下，訊息說的是「單一超大節點會讓 parser 耗盡記憶體」，不說是哪筆記錄。
+
+成立的是另一半：**多檔寫入面在那道拒絕觸發之前已經有檔落盤**。`judge` 先寫 entry（作者位歸戶）再寫 person（verdict），person 被拒時作者位已經歸戶而 verdict 沒寫。`resolve-venues` 的 apply／repoint／demote、`attribute-org`、未決腿的多個 holder 都是同一個形狀。
+
+## 改了什麼
+
+**寫入閘（encode 層，六個 encoder 共用）**：`AliasEventBudget.checkWriteSize` 在語意讀回之前比對寫出的 UTF-8 位元組與這次寫入的上限，超過即丟 `StoreYAMLError.writeExceedsReadLimit`，訊息具名記錄（`person「key」` 這種形）、寫出的位元組、這次的上限、目的檔目前的位元組。語意讀回改走寫入路徑的預算，只驗讀不讀得回同一個值。
+
+**「不增長」的定義**：寫出的位元組 ≤ 寫入目的檔目前的位元組（`writeByteLimit(replacing:)`；目的地沒有檔＝新建，沒有寬限）。比的是位元組不是語意。上限因此是三段：目的檔讀得回來（≤ 8 MiB）時上限就是讀取上限；目的檔在 8 到 16 MiB 之間時上限是它自己的大小（只能原樣或縮小改寫）；超過 16 MiB 時上限是 16 MiB。寬限只作用在已經讀不回來的檔上，而 entities 佈局的 #631 目的檔檢查拒絕覆寫那種檔，所以它實際只在 legacy 佈局落地。它從不把一個讀得回來的檔變成讀不回來。
+
+**寫入端量目的檔**：`writeEntry`／`writePerson`／`writeVenue`／`writeOrganization`／`writeDivergence` 在 encode 時傳入目的檔目前的位元組。其餘 encode 呼叫端（`writeEntryExclusive`、`writeLibrary`、遷移、`fmt`、rename 與合併的 preflight dry-encode）不傳，上限就是讀取上限——省略時任何寫入者都寫不出讀不回來的檔。
+
+**多檔寫入面先 preflight**：新的 `LibraryStore.preflightWrite`（四種形狀）跑 writeX 在寫入當下的每一道——store root、內容閘、#631 目的檔、encode 含讀取上限——而不寫檔；writeX 本身也走同一個 `plannedWrite`，兩邊不會分岔。以下各面在任何檔落盤之前對整個寫入集合逐筆 preflight：`resolve-people` 的 judge／refute、undecided、split／un-split／drop、attribute-org；`resolve-venues` 的 apply、repoint、demote、undecided；`resolve-organizations` 的 apply、reject、undecided、judge。先前這些面的前置只驗內容閘（有的連 #631 都沒驗，attribute-org 與 org 的 apply／reject 什麼都沒驗；org 的 apply 先寫 person／org／entry，verdict 那一筆最後才寫）。
+
+**judge／refute 的理由上限**：4,096 位元組，與未決腿的說明同一個常數（`AkashicService.maxStatementBytes`）。超過即整批拒絕、零寫入、不截斷，在任何 store 狀態分支之前擋——一筆過長的理由不得因為那一格恰好被略過而回報成功。拒絕訊息指名是哪一筆、兩個位元組數。CLI `--judge`／`--refute` 的 help 與 MCP `judge`／`refute` 的描述都寫明上限。
+
+**控制字元不另立規則**（使用者裁決）：未決的說明含控制字元時，YAML 會把它跳脫成 4 倍（一次呼叫最多約 200 × 4,096 × 4 ≈ 3.3 MB）。那是 YAML 的合法表示，由 1 倍寫入閘擋下，`WriteReadLimitTests.testUndecidedBatchIsAllOrNothingAcrossHolders` 用 1,000 個 `\u{01}` 釘住這一條（跳脫後的產物 8,390,841 位元組，超過上限 2,233 位元組）。
+
+## 誠實邊界
+
+- preflight 以每筆記錄 encode 兩次換零寫入。
+- 有逐筆收容語意的面沒有 preflight：`resolve-people` 的 apply／reject、`resolve-venues` 的 reject。它們既有的契約是逐筆回報寫入失敗（`writeFailed`／`confirmWriteFailed`），拒絕現在具名，但仍可能部分落地。drop-venue 只刪邊、檔案只會變小，沒有加 encode preflight。
+- 不經 encode 的文字層遷移（`IdentifierMigration` 的識別碼形狀升級）不受寫入閘管。
+- rename 與合併的 preflight dry-encode 不傳目的檔大小，比實際寫入嚴（fail-closed）：對 legacy 佈局裡已讀不回來的檔不給寬限。
+- 一筆逼近上限的記錄會在某次編輯被擋下；那之前 #499／#645 的預警（讀取上限的一半）應已先響。
+
+## 測試
+
+- `WriteReadLimitTests` 15 支：三段上限與「不增長」定義的逐格對照（10 × 11 格）；六個 encoder 都具名拒絕；encode 的拒絕帶記錄與兩個數；寬限只給不增長的改寫；store 寫入長過上限時檔案不動；寬限只在 legacy 佈局、對已讀不回來的檔落地，entities 佈局由 #631 擋下；judge、refute、未決兩個 holder、venue apply、attribute-org、org apply、org reject 兩個 org 把記錄推過上限時零寫入。
+- `JudgeReasonCapTests` 8 支：上限就是未決腿的常數；恰在上限放行；超過一位元組整批拒絕零寫入、訊息帶 id 與兩個數；算位元組不算字元（1,366 個「查」是 4,098 位元組）；refute 同；一筆過長拒絕整批；指向不存在的 work 的過長理由仍是輸入錯；兩面的文件都寫出上限。
+- `JudgeReasonCapCLITests` 3 支走真 binary：`--judge`／`--refute` 過長理由非零結束、零寫入，恰在上限放行。
+- 相關既有套件（resolve-people／resolve-venues／resolve-organizations 各腿、預警、寫入閘、`SanitizationBoundaryTests`、`PackageManifestTests` 等）以 47 個套件名過濾（`swift test --filter`）跑過，全綠：AkashicKitTests 491、AkashicMCPTests 227、AkashicCLITests 109、AkashicAppKitTests 17，共 844 支、0 失敗。
+
+**負控**（改壞、跑、以反向編輯還原並 `cmp` 確認逐位元組相同）：拿掉 `checkWriteSize` 的判斷，10 支轉紅（寫入改走 2 倍讀回，16 MiB 以內的都落盤）；拿掉寬限，5 支轉紅；把寬限放寬成「有目的檔就 2 倍」，10 支轉紅；拿掉 judge 的 preflight、把 venue apply 的 preflight 退回只驗內容閘、拿掉 attribute-org、org apply、org reject、未決腿的 preflight，各自讓對應的那一支轉紅（作者位、隸屬或另一個 holder 先落盤）；拿掉理由上限，JudgeReasonCap 兩個套件 7 支轉紅；從 `--refute` 的 help 拿掉上限，文件那一支轉紅。
+
+## 規則與文件
+
+- `zero-instance-guards` 加第 39 列（實作時在分支上是第 37 列，合併時排在 #658、#581 之後），附量測腳本與共通段的 bullet；第 31 列的誠實邊界更正並指向新列。
+- `mcp-cli-parity` 的 `akashic_resolve_people`、`akashic_resolve_venues`、`akashic_resolve_organizations` 三列補 #648 的契約變更，裁決不變。
+- `docs/store-format.md` 的 alias 預算一節，「寫入路徑放寬 2×（遲滯）」之下補位元組軸的例外。
+- `StoreHealth` 的預算 warning 訊息不再說「寫入路徑有 2 倍寬限擋不住」。
+- `two-kinds-of-edits` 沒有改：沒有新的寫入面，也沒有寫入面換了種類。
+
+2026-09-28 實測 live store（唯讀）：5 族 7,637 筆記錄，最大檔 268,627 位元組（venue `psychological-methods`），超過讀取上限的 0；判定記錄最長理由 687 位元組。零實例。
+
+---
+
+# 2026-09-28 每一個 CLI 寫入面都要有閘的裁決；`--drop-author` 與 Zotero 匯入過閘（#658）
+
+#653 的 Expected 有兩半：逐格裁決閘不閘，以及把稽核擴成會抓到新的未閘寫入命令。`82de4255` 做了前半（只閘 `resolve-divergence`、`rename`、`migrate`、`migrate-provenance`），後半沒有做。舊稽核（`DestructiveTargetGateTests`）只認布林的 `--apply`／`--reject` 宣告：預設就寫的命令與逐 id 的寫入腿長出來時它不會紅。#653 R1 verify 另外指出兩個不閘的寫入腿同樣不可逆，裁決時沒有被點名。
+
+## 裁決（使用者 2026-09-28）
+
+- **`resolve-people --drop-author` 與 `import-zotero` 過閘。** 前者沒有具名逆操作：移除記錄留著被移除的字串，但不留位置（#457）。後者整份替換 `fields`、覆寫未歸戶的 literal 作者（`fieldsRemovedByPull`／`authorsOverwritten`），而且沒有乾跑。兩者寫到錯的 store 上，都要靠 git 收拾。
+- **稽核改成一張封閉的裁決表**：CLI 的每一個葉命令一格，`resolve-people`／`resolve-venues`／`resolve-organizations` 的每一條腿再各一格。每一格是過閘、不閘（寫出這一格自己的理由）或不寫 store 三者之一。
+
+## 改了什麼
+
+**兩個新閘**（只擋 CLI；MCP 面不閘，理由同 `mcp-cli-parity` 橫切選項表的 `--yes` 列）：
+
+- `import-zotero`：無條件閘。它沒有乾跑，也沒有寫入旗標可以不帶，所以拒絕訊息說「這個命令沒有 dry-run，也沒有只列候選的模式」。閘在 `openOrCreateStore` 之前——被擋的呼叫不得在錯的地方長出一個 store。命令的 abstract 補一句說明。
+- `resolve-people --drop-author`：閘在參數組合檢查之後、開 store 之前（先報呼叫端的矛盾）。拒絕訊息點名 `resolve-people --drop-author`，說這個寫入沒有 dry-run。
+
+**裁決表**：新檔 `Sources/akashic/WriteGateRulings.swift`。
+
+- `WriteGateRuling` 四個值：`.gated`、`.notGated(理由)`、`.readOnly(說明)`、`.perLeg`（只用在命令層，表示逐腿裁決）。
+- `commandRulings` 56 格：過閘 15、逐腿 3、不閘 18、不寫 20。與 #575 同批整合時補上 `repair-venue-names`（過閘：乾跑預設、`--apply` 才寫，同 `migrate` 族），成為 57 格、過閘 16——那個命令在本 change 之外寫成，由守衛在整合時指名。`legRulings`：`resolve-people` 14 條腿、`resolve-venues` 7 條、`resolve-organizations` 7 條（收窄條件與伴隨參數也各記一格，裁決為不自己寫入）。
+- `DestructiveTargetGate.destructiveCommands` 改由表現算，不再手寫。
+- `--yes` 的說明改由表產生。先前那一句手寫的清單在 #653、#572 各漂過一次。
+
+**表寫下來時順手更正的兩處**：
+
+- `migrate-venue-variants` 在舊的手寫清單裡列為過閘，卻從未呼叫閘。它的 `--apply` 自 #554 R15 起一律拒絕，裁決改為不寫 store。
+- 測試裡的第二份手寫清單漏了 `migrate-identifiers`、`enrich`、`enrich-from-zotero`，所以「成員真的呼叫閘」對這三個從沒驗過。`DestructiveTargetGateTests.enumerated` 現在由表現算。
+
+## 測試
+
+`WriteGateRulingsTests` 8 支：
+
+- 表與命令樹雙向相等。列舉走執行期的命令樹（ArgumentParser 的 dump-help，在 process 內呼叫），不做文字掃描。多一個命令、表裡留著已退場的名字，都會紅。
+- 三個逐腿命令的每個 `@Option`／`@Flag`（`LibraryOptions` 的橫切選項除外）都有一格。
+- 不閘與不寫的格，理由非空。
+- `destructiveCommands` 由表現算，並含 #658 的兩格。
+- 原始碼裡每一個閘的呼叫點都在過閘的集合裡，反之亦然。
+- 逐腿的裁決對真 binary 成立。過閘的腿在未指名目標時被擋，拒絕訊息點名那條腿。不閘的腿不被擋，而且樣本要走過參數檢查（輸出不帶 `Usage:`）。在參數檢查就被擋下的樣本，證不到那條腿沒有閘。
+- `import-zotero` 被擋時不建佈局；指名之後照常往下走。
+- `--drop-author` 被擋時作者位不動；指名之後照常移除。
+
+結果：`WriteGateRulingsTests`、`DestructiveTargetGateTests` 共 15 支，0 failures。`SanitizationBoundaryTests`、`PackageManifestTests` 全綠。
+
+**負控兩組**，都以反向編輯還原，並用 `cmp` 對備份確認逐位元組相同：
+
+1. 只改裁決表，六處：拿掉 `fmt`、加一個不存在的命令、`validate` 的說明改成空白、拿掉 `--rows`、`enrich` 改成不閘、`resolve-people --judge` 改成過閘。紅 8 則，分布在 6 支測試：命令樹比對 2 則、腿比對 1 則、理由非空 1 則、呼叫點 1 則、真 binary 2 則（缺樣本、`--judge` 沒被擋）、`DestructiveTargetGateTests` 的 `--apply` 稽核 1 則。
+2. 改程式與測試樣本，三處：`--drop-author` 的閘改成不可達、`import-zotero` 的閘移到建佈局之後、`--judge` 的樣本加上一個會被參數檢查擋下的旗標。重建 binary 後，`WriteGateRulingsTests` 紅 3 支：`--drop-author` 那支、`import-zotero` 那支，以及真 binary 那支（`--drop-author` 沒被擋、`--judge` 樣本走不到閘）。`DestructiveTargetGateTests` 7 支全綠——文字掃描看不出這三種錯，只有真 binary 的測試看得出來。
+
+## 規則與文件
+
+- `mcp-cli-parity`：
+  - 橫切選項表的 `--yes` 列補上 #658 的裁決，並寫明裁決表是 `destructiveCommands` 的來源。
+  - `akashic_import_zotero` 列補上 CLI 的閘與面不對稱。
+  - `--drop-author` 那段補一句 CLI 另過閘。
+- `zero-instance-guards` 第 37 列、`各列共通的東西` 的 bullet，以及量測區塊：`swift test --filter WriteGateRulingsTests` 印出的 `WriteGateRulings：` 四行。
+- `two-kinds-of-edits` 不動：閘不改變一個寫入面是 AI 編輯還是程式編輯。
+- README 的閘那一段改寫：指向裁決表，不再列命令，也不寫個數。舊的那一段列了十個命令、寫「在 `--apply` 時」，MCP 不對稱的理由也是 #580 就已失效的那一句。
+- `DestructiveTargetGate` 的 doc 改寫成指向裁決表。
+
+## 誠實邊界
+
+- **逐腿只做三個命令。** `update-venue`、`update-person`、`library` 也有多個寫入旗標，但以命令為單位裁決。它們新長一個寫入旗標時，這張表看不到。
+- **理由是人寫的。** 測試只驗每一格都在、理由非空、過閘的格與閘的呼叫點一致、逐腿對真 binary 成立，驗不了理由對不對。裁決為不寫 store 的命令，測試只驗它不呼叫閘，不驗磁碟。
+- **不閘的格不都可逆。** #653 的判準是「只閘不可逆的」，而「可逆」的界線沒有一句可機械判定的判準：`resolve-people --judge`／`--attribute-org` 沒有把作者位退回 literal 的工具面；`update-person` 提及的欄位整個替換；新增記錄沒有刪除面。各格的理由只寫出自己的事實，不宣稱可逆。界線待裁。
+- **`dismiss-divergence` 不閘的理由在 #298 的事故形狀下不完全成立。** 它的理由是「以 UUID 定位，指錯 store 只會找不到那筆記錄」。但歧異記錄的 UUID 由候選 key 決定（`DeterministicUUID.forDivergence`），真 store 的副本裡同一筆記錄有同一個 UUID。它刪除前要求記錄檔已 commit，所以誤刪仍救得回來。本輪照 #586 的裁決不閘，只記在這裡。→ **同日 #586 R1 verify 改為過閘**（Codex 席指出同一件事；依 #580 的判準——閘防的是寫錯 store，錯的 store 上 id 照樣對得上），不帶 `--dry-run` 時閘。裁決表因此是過閘 17、不閘 17。
+- **`akashic --experimental-dump-help` 不能用來重算這張表。** CLI 頂層對輸出逐行截 400 字元、總行數截 200 行：2026-09-28 實測 dump-help 7,062 行被截成 200 行，zsh 補全腳本 1,083 行被截成 200 行。這是既有行為，不是本輪造成的。`--yes` 的說明變長後，它在 dump-help 裡也是一行超過 400 字元的字串。
+
+---
+
+# 2026-09-28 兩批 R1 驗證的修正（#669、#670、#586、#572）
+
+兩批 cluster 驗證，每批 6 席齊（4 個 Claude lens、devil's advocate、Codex 跨模型），都沒有 HIGH：
+
+- **C1**：#667–#670
+- **C3**：#572、#586、#659
+
+這一輪修掉會誤導使用者的 MEDIUM、兩項 LOW，以及幾處過期的註解。
+
+## C1（#669、#670）
+
+- **重複 venue key 的 error 指錯了出路**（Codex，MEDIUM）。訊息原本把「走 resolve-divergence 合併」列成與改 key 並列的出路，而合併正被同一個 error 擋住（`assertNoCrossRecordErrors`）。改成有順序的兩步：先在 YAML 改掉其中一筆的 key；若兩筆其實是同一本刊，改完之後再合併。`zero-instance-guards` 第 42 列的觸發條件同一句一併改掉。
+- **`enrich` 的 doc 說 `writeFailed` 永遠完整**（Codex，MEDIUM）。自 #669 起它以消毒後的 citekey 為鍵，兩筆截斷或逃脫後相同時只列一筆。doc 改成寫明這個例外。
+- **CLI help 沒提到 venue／organization key 重複也會被拒**（requirements 與 DA，MEDIUM）。補了四處，都用 `UnlocatableReason` 的常數，與既有寫法一致：
+  - `resolve-venues` 的 abstract 與 `--undecided`
+  - `update-venue` 的 abstract
+  - `resolve-organizations` 的 `--undecided` 與 `--judge`
+- **`uniqueKeysWithValues` 的源碼掃描有盲區**（logic 與 DA，LOW）。它原本只找 `$0.key`／`$0.citekey`／`displaySafe` 三種字面，掃不到三種寫法，而本 repo 三種都在用：
+  - 具名 closure 參數
+  - KeyPath
+  - 超過三行的多行寫法
+
+  改成白名單：每個呼叫點都要在前四行內寫一句 `unique-keys: <理由>`。現存的五處逐一查過並標上理由：
+  - GraphView 的節點 id 取自以 id 為鍵的字典
+  - resolve-people 的 ref 由生成器發
+  - ClassicalSemantics 的兩處：atom 在上游已驗過或去重
+  - 快照的 raw path 來自目錄列舉
+
+  守衛只驗那句話在不在、不驗理由對不對，這是 `zero-instance-guards` 第 7 列的形。
+
+## C3（#586、#572）
+
+- **`dismiss-divergence` 實跑改為過目標 store 確認閘**（Codex，MEDIUM）。
+  - 原本不閘的理由是「以 UUID 定位，指錯 store 只會找不到那筆記錄」，而這個前提是假的：歧異記錄的 UUID 由候選 key 決定（`DeterministicUUID.forDivergence`）。clone、備份，或兩個各自記下同一組候選的 store，同一筆記錄的 UUID 都相同。
+  - 這正是 #580 裁決的形狀：錯的 store 上 id 照樣對得上。這個不閘是 #586 實作時代裁的，不是使用者的裁決，所以依 #580 改。
+  - #658 的 changelog 已經把這一格記為「在 #298 的事故形狀下不完全成立」。
+  - 乾跑不閘，MCP 面不閘。
+  - 同步修改的地方：
+    - 裁決表：過閘 17、不閘 17
+    - `mcp-cli-parity` 那一列
+    - `zero-instance-guards` 第 37 列的量測
+    - README
+- **刪除前只列舉 `entities/` 一次**（security 與 DA）。`assertRecordsRecoverable` 改成回傳它驗過的 id → 路徑，`dismissDivergence` 直接用那一份。先前刪檔前又列舉一次，兩次之間檔案可以被換掉。
+- **組合式 warning 的出路點名命令**（requirements，MEDIUM）。「歧異記錄的 shape 沒有合併管線」原本寫「移除面見 #586」，使用者照著走會去讀 issue 而不是跑命令。改成直接點名 `dismiss-divergence <id> --reason …`，涵蓋 StoreHealth 的訊息、它的 doc 與 App 側欄的 help。
+- **#572 過期的註解**（requirements 與 regression，LOW）：
+  - `assertKeyEdgesAreUnique` 與 `assertPairingHasOneEdge` 的 doc
+  - `VenueNameInvariantTests` 的一句
+  - `VenueEdgeRemoval` 的 doc 說「由大到小處理」，實作是一次以 index 集合過濾
+
+## 不修的（記錄）
+
+- **`--drop-venue` 與 `--rests-on` 同時給時先報 rests-on 那一句**（logic，LOW）。DA 窮舉過全部組合：每一種組合顯示的訊息都是對當下輸入為真的陳述，移除 `--rests-on` 就能成功；這個檢查順序是既有各腿共用的形。
+
+## 測試與負控
+
+新增：
+- `WriteGateRulingsTests.testDismissDivergenceRefusesWithoutANamedTargetButNotOnDryRun`（真 binary）
+- `UnmergeableDivergenceScanTests` 多一條斷言：出路要點名命令
+
+`DestructiveTargetGateTests` 的條件表加一格。
+
+負控三組同時注入，共 6 個失敗，分布在 4 個 suite；以備份還原並以 `cmp` 確認逐位元組相同：
+
+1. 拿掉 GraphView 的標註：掃描守衛紅。
+2. 拿掉 dismiss 的閘：3 支測試紅（呼叫點比對、條件表、真 binary 的新測試）。
+3. 訊息裡的命令名換掉：新斷言紅。
+
+守衛 `run-guards.sh` rc=0。
+
+---
+
+# 2026-09-28 venue 名字的 canonical 形有修復面了（#575）
+
+`Venue.validate()` 自 #554 R5（D8）起對 names／authorized／variant 的名字內容跑 error 級的不變式，而寫入閘以 error 收尾：一筆違反的 venue 所有寫入面都關門。`fmt` 同一輪改成先 validate、有 error 就拒（它的語意是 canonical 序列化，不修內容）。所以舊 binary 寫出來的 `"Psychometrika "`、NFD 位元組的名字，唯一的修法是手改 YAML。
+
+## 改了什麼
+
+**新命令 `akashic repair-venue-names`**（使用者 2026-09-28 裁決：機械修復面，乾跑預設、顯式 `--apply`）。
+
+- **乾跑是預設。** 逐筆列出「venue　清單[index]　「before」 → 「after」（改了什麼）」。改動說明分四種：未 NFC、前導空白、尾隨空白、內部空白。NFD → NFC 的兩個字串在終端機上看起來一樣，所以說明一律印。
+- **只改確定性的那一類。** 條件有四個，要同時成立：字串違反的只有 canonical 形那一條、正規化之後通過其他條；沒有 `field: names`／`field: authorized` 的 reference 以位元組指著這個拼法；這筆 venue 的全部改寫做完之後 `Venue.validate()` 沒有 error（沒造出近重複，authorized ⊆ names 與分割互斥仍成立，也沒有其他 error）；改寫之後 reference 的附著驗證仍通過。
+- **要判斷的只具名、不改。** 不可見或控制字元、沒有字母數字、空白、近重複對、正規化之後仍不合法、同一筆記錄的其他 error，都列出字串與理由。同一筆記錄只要還有一項要判斷，它的確定性改寫全部延後（照列、不寫），因為記錄還有 error 就寫不進去。
+- **NFC 的單一碼位替換逐碼位說出來。** CJK 相容表意文字 U+FA10 → U+585A 這一類是位元組層有損的，原碼位的區別不保留。它仍是 canonical 形的定義，所以仍算確定性，但乾跑的說明寫成「含單一碼位替換 U+FA10→U+585A」。
+- **`--apply` 的兩道閘，乾跑與實跑共用。** 每一筆要改寫的 venue 先過寫入閘（format 閘、validate、encode 自檢），再要求那些 venue 檔已在 git 裡 commit、乾淨（`assertRecordsRecoverable`：被改寫前的位元組只剩 git 那一份）。任一筆不過即整批拒絕、零寫入。乾跑把同一組閘的拒絕當預告印出來。
+- **目標 store 確認閘。** `--apply` 過 #298 的閘（`DestructiveTargetGate.destructiveCommands` 同批加入），乾跑不受管制。拒絕訊息的預覽提示用預設的「先跑一次不帶 --apply 的 dry-run」。issue 的裁決寫「with dryRunFlag」，但那個參數是給預設就寫、以 `--dry-run` 預覽的命令（migrate、resolve-divergence）用的；本命令預設就是乾跑，傳它會讓提示說「加 --dry-run」，那是假話。
+- **讀不進來的檔要說出來。** store 有 quarantine 的檔時，報告印出個數：「沒有違反」只對走訪過的記錄成立。
+- **`--apply` 而沒有可改的**：標頭寫「--apply：沒有可確定性改寫的項目」，不寫「乾跑」也不寫「已寫入」。
+
+**訊息指路**：`NameIdentity.wellFormednessIssue` 的「不是 canonical 形」訊息，除了「在 YAML 裡改成……」，另外指向 `akashic repair-venue-names`。其餘各類（不可見字元、近重複等）的訊息不變，那些是判斷，仍然只能手改。`Venue.validate()` 的逐字串訊息抽成 `Venue.wellFormednessMessage`，讓修復計畫認得哪些 error 是它已經逐字串具名過的，不會對同一個字串說兩次。
+
+**只有 CLI 面。** 維運例外，同 `fmt`／`migrate` 族：改寫既有記錄、逆操作是 git、乾跑逐筆過目之後才寫。MCP 的寫入工具寫不出非 canonical 的名字（`vetVenueNames` 先 canonical），沒有 LLM 流程會產生需求。名字不變式的 error 經 `akashic_doctor` 的 `recordIssues` 到得了 MCP 面，而那則訊息指向這個 CLI 命令，這是記在 parity 表的面不對稱。
+
+## 測試
+
+- `VenueNameRepairPlanTests` 14 支：乾淨的 venue 沒有計畫；尾隨空白在 names 與 authorized 一起改、改完 validate 零 error、再算一次是空計畫；NFD 改成 NFC 位元組；單一碼位替換要說出來；空白類的改動說明；正規化後仍含不可見字元只具名、理由說的是真正的問題、不被「不是 canonical 形」重報；空白與純符號只具名；改完會造出近重複的延後；不相交的沿革段不算近重複、時間欄位不動；同一筆記錄有判斷項時改寫全部延後；authorized ⊆ names 由改寫恢復；只有近重複時只具名；名字內容沒違反而只有別的 error 不在範圍；reference 指著舊拼法時不改。
+- `VenueNameRepairServiceTests` 7 支：乾跑不寫；`--apply` 只寫確定性的那筆、要判斷的那筆一個位元組都不動、再跑一次是空的；未 commit 的檔讓 `--apply` 整批拒絕、乾跑預告；store 不在 git 裡拒絕；一筆過不了寫入閘（format 13 的 store 帶 `paginated`）整批零寫入；沒有違反；quarantine 的檔被數出來。
+- `RepairVenueNamesCLITests` 5 支（真 binary、scratch store、`AKASHIC_HOME` 指 scratch）：乾跑印出改寫與判斷項、原始不可見字元不落終端機、零寫入；`--apply` 寫入且 `validate` 對那筆零 error、判斷項照報；未 commit 的 store 整批零寫入；未指名目標的 `--apply` 被 #298 閘擋下而乾跑不被擋、`--yes` 是出路；`--apply` 而沒有可改的時標頭照實說。
+- `DestructiveTargetGateTests` 的封閉列舉加入本命令，三條稽核照舊。
+
+**負控（每支都暫時拿掉守衛、確認轉紅、反向編輯還原並以 `cmp` 確認位元組相同）**：拿掉「正規化之後仍不合法」一支，3 則失敗（這一次也讓計畫把一筆 validate 不過的記錄報成可寫，所以同輪補了一道：改完之後 validate 仍有 error 而一項判斷都沒有時，照實列出、不寫）；拿掉 reference 指著舊拼法的檢查，1 則；拿掉改完之後的 validate，3 則（兩支近重複測試）；拿掉單一碼位替換的說明，1 則；拿掉 git 可回溯閘，5 則；拿掉寫入閘的預演，2 則（另一筆照樣被寫了，106 對 109 位元組）；報告不數 quarantine，1 則；CLI 不呼叫 #298 閘，4 則（含 `DestructiveTargetGateTests` 的呼叫稽核）；`--apply` 而沒有可改的時標頭寫成乾跑，2 則。
+
+**實測**：2026-09-28 讀 live store（唯讀）：venue 485 筆、名字字串 1,052 個、不是 canonical 形的 0 個——這個命令今天對 live store 是空操作。scratch store 手改三種違反（尾隨空白、NFD、U+FA10；另一筆夾 U+200B 與前導空白）後乾跑列出 4 筆確定性改寫與 1 筆要判斷的 venue，`--apply` 只改前一筆，`validate` 只剩那筆的兩則 error。
+
+## 規則與文件
+
+- `two-kinds-of-edits` 加一列（程式編輯；不併進 `migrate-*`／`fmt` 那一列，因為改的是名字的內容位元組）。
+- `mcp-cli-parity` 的 CLI-only 表加一列（有理由缺席，維運例外；寫明不是從 `fmt`／`migrate` 類推來的）。
+- `zero-instance-guards` 第 25 列的「修法是人改 YAML」補上確定性那一類的修復面，並記下它是名字的第六個寫入者、同樣經 `writeVenue`。
+- `docs/store-format.md` §5.7：刪掉「工具不提供 `--repair`」，補修復面的四個條件（封閉）與閘；部署視窗那一段補「#575 起確定性的那一類可以修」。
+- `openspec/specs/venue-entity/spec.md` 的「Venue name well-formedness」：修法那一句補上機械例外，加兩個 scenario。§5.7 寫著兩處要一起改。
+
+## 誠實邊界
+
+- **寫回走 `VenueYAML.encode`。** 檔案原本若不是 §3.4 的 canonical 序列化，git diff 會多出排版差異；名字以外的內容不變。
+- **寫入中途的 I/O 失敗不是零寫入。** 寫入閘與 git 閘在寫之前全部過完，但若第 N 筆的原子寫入本身失敗（磁碟），前 N−1 筆已經寫了。那幾筆的舊位元組在 git 裡（`--apply` 要求已 commit），可以 `git checkout` 回去。
+- **reference 以位元組指著舊拼法時不改**，即使改寫之後 reference 的 value 也可以跟著確定性地改。那筆 provenance 是一次取得或一次判定的記錄，它的 value 要不要跟著改交給人。今天零實例。
+- **零實例的 CLI 命令沒有進 `zero-instance-guards`。** 那份規則的前言點名「零實例的 CLI 命令」是要顯式擴入的第五類候選。本命令正是零實例（live store 0 筆違反），但它的「要不要現在做」已由使用者在 #575 裁決；是否因此擴入第五類，留給使用者裁決，這裡沒有擅自擴。
+
+---
+
+# 2026-09-28 多餘的 venue 邊刪得掉了（#572）
+
+一筆 work 可以有兩條邊指向同一本刊。這個狀態工具自己造得出來：兩條同刊名的 literal 邊各 apply 一次、`--repoint` 改指到本 work 已有邊的 venue、venue 合併之後一條 literal 邊解析到 work 已 key 的 venue（#554 R10／R11 verify 用真 binary 造出過）。造出來之後 `--demote`／`--repoint` 對兩條邊都拒絕（D25：verdict 不帶 index，退役會把另一條邊的證據一起刪），而拒絕訊息與 `validate` 的 warning 都只能說「手改 YAML」。
+
+## 改了什麼
+
+**移除腿，兩面同契約**：CLI `resolve-venues --drop-venue <citekey>:<venueIndex>=理由`，MCP `akashic_resolve_venues` 的 `drop_venue`，同走 `dropVenueEdges`。
+
+- **以 index 定位**，與 `--demote` 同形。重複的兩條邊值相同，以值定位分不出要刪哪一條。同一 work 的多筆以原始 index 給，位移由實作處理。
+- **key 邊只在刪完之後同一 venue 仍有另一條 key 邊時可刪。** 那時 venue 上的 confirmed verdict 仍由剩下的邊實例化，不受影響。刪唯一的 key 邊會留下一筆沒有邊的 confirmed，那筆該不該留是判定；拒絕訊息指向先 `--demote`（它退役 confirmed、寫 rejected），再刪 literal 邊。
+- **literal 邊一律可刪**：literal 是未判定的狀態，沒有 verdict 以它為前提。
+- 理由必填，只進報告（`venueEdgesRemoved`，全文不截斷），不寫進 store、不改 store format。這是使用者 2026-09-27 對三個移除面（#572／#586／#588）的裁決，與 #588 的 `--remove-issn` 同一條。
+- 移除前要求那些 work 檔已 commit、沒有未提交修改（`assertRecordsRecoverable`）。
+- 整批拒絕、零寫入：缺 `=`、不是 `citekey:index`、理由空白或超過 4,096 位元組、同一條邊在一次呼叫裡出現兩次、越界、work 不存在或 citekey 無法唯一定位、一次超過 200 條。
+- 單獨呼叫，不與 apply／reject／repoint／demote／undecided 組合（它改的是邊的數量，其他腿的 index 意義會變）。CLI 另過目標 store 確認閘。
+
+**誠實邊界**：刪光一筆 work 的全部 venue 邊之後，`migrate-venues`（只補沒有 venues 的 work）與 Zotero pull 會從 journaltitle／booktitle／publisher 重新推導——報告以 `emptied` 具名那些 work。
+
+**出路改指**：`apply` 的 `skippedDuplicateVenueEdge`、`repoint` 的 D27 拒絕、`repoint`／`demote` 的 D25 拒絕、`Entry.validate()` 的重複 key 邊 warning、App 側欄的說明，從「手改 YAML」改成 `--drop-venue`。第 27 列那一族（同一 work 多個 confirmed literal）的出路**沒有改**：`--drop-venue` 刪的是邊不是 verdict，那一格至今只能手改 YAML。
+
+## 測試
+
+`VenueEdgeRemovalTests` 8 支：重複 key 邊可刪且 verdict 不動、warning 消失；唯一 key 邊拒絕並指向 `--demote`；兩條 key 邊同時刪拒絕；literal 邊可刪且刪光時具名；同一 work 多筆以原始 index；未提交拒絕；七種輸入錯整批拒絕零寫入；單獨呼叫。負控：拿掉 key 邊前提、拿掉 commit 閘，6 支轉紅。
+
+## 規則
+
+`mcp-cli-parity` 的 `akashic_resolve_venues` 列補兩面契約；`two-kinds-of-edits` 加一列（AI 編輯，store 內不留 verdict 是有記錄的不兌現）；`zero-instance-guards` 第 26、27 列與 `docs/store-format.md` 的出路改寫。
+
+---
+
+# 2026-09-28 un-split 刪拆分記錄之前，確認 git 裡真的有副本（#659）
+
+`resolve-people --un-split` 還原之後會刪掉那筆拆分記錄（原 literal、拆法、理由），理由寫的是「歷史留在 git」。但這條路徑沒有任何 git 前置：store 不在 git 工作樹、或那個 work 檔還沒 commit 時，被刪的記錄沒有任何副本。#573 對 `repoint`／`demote` 修過同一個形狀。
+
+## 改了什麼
+
+刪記錄之前走 `assertRecordsRecoverable`（tracked、clean、HEAD 可解析、無 index 位元）：不過就整批拒絕、零寫入，訊息指向 #659。兩面同一條 service 路徑；CLI help 與 MCP 描述同步說明。
+
+## 裁決
+
+issue 列了兩個選項：比照 #573 要求已 commit，或改成留一筆「已還原」記錄（要動第 15 條邊的值域）。使用者 2026-09-27 對移除面一族的裁決是「要求已 commit、不改 store format」，套在這裡就是第一個選項。使用者可翻。
+
+## 測試
+
+`UnSplitAuthorTests` 新增 1 支（不在 git、未提交兩種都拒絕且零寫入）；三支成功路徑的測試改成先 commit store——它們在加上這道閘之後轉紅，這本身就是負控。
+
+---
+
+# 2026-09-28 export-tables 多一張 publication_doi 表（#657）
+
+`export-tables` 的 `publication` 表一列一筆 work，而 `Entry.doi` 是清單（#394）。`publication.doi` 一直只輸出第一個 DOI，其餘的號沒有任何一張表收，匯出時也不說。
+
+這一欄原本是零實例下的顯式裁決（2026-08-25，#394）：當時全庫帶多於一個 DOI 的 work 是 0 筆，取第一個不丟任何東西。程式註解寫了觸發條件：出現任何一筆帶兩個結構化 DOI 的 work 就重裁，正解是另立一張 publication_doi 表，不是在 CSV 欄位裡塞分隔符。觸發條件最晚在 2026-09-09 已經成立（#543 立案時量到 196 筆），但那句話只是註解，`validate` 不報多 DOI，沒有任何東西提醒要重裁。直到 2026-09-27 #543 R1 verify 指出這個匯出面，才立了 #657。
+
+## 改了什麼
+
+**依註解自己寫下的那句重裁：另立 `publication_doi` 表。**
+
+- `publication_doi(publication_id, doi_seq, doi)`，一個 DOI 一列。`doi_seq` 0 是主 DOI，其餘依 store 裡的順序。正規形（小寫）相同的號只留一列，`doi_seq` 在去重之後連續；沒有 DOI 的 work 沒有列。
+- **`publication.doi` 保留，只放第一個。** 這與 #543 對 `.bib` 的 `DOI` 欄、csl-json 的 `DOI` 的裁決一致（第一個是主 DOI），既有的下游查詢不必改。要全部的號就 join `publication_doi`。
+- 兩張表讀同一個函式（`RelationalExport.exportedDOIs`），所以「`publication.doi` 等於 `doi_seq = 0` 那一列」是構造出來的，不靠兩處各自取 `.first` 碰巧一致。去重規則與 `.bib` 的 `BibExport.otherDOIs` 相同。讀的是 `canonicalDOIs`：遷移前只有 `fields.doi` 殘留的記錄也有列，與 `publication.doi` 從 #394 起的讀法相同。
+- `load.sql`：建表（外鍵指向 `publication`、主鍵 `(publication_id, doi_seq)`、`UNIQUE (publication_id, doi)`）、子表先 drop、母表先載入。`doi` 不設全域 UNIQUE：同一個 DOI 可以掛在兩筆 work（跨記錄的重複，#79），live store 的副本裡有 16 個。
+- `--view` 走同一條 `RelationalExport.tables`，外延外的 work 的 DOI 不會出現，外鍵閉合。
+- CLI 結尾多一行：「N 筆 work 帶多個 DOI：publication.doi 只放第一個，全部在 publication_doi」。讀 `publication.csv` 的人因此知道那一欄不是全部。
+- CI 的 load.sql 端對端加一筆兩個 DOI 的 work，並斷言 `publication_doi.csv` 有兩列。原本的 fixture 沒有任何 work，這張表只有表頭，灌它的那一行從沒灌過資料。README 的 CI 檢查表同步加一列。
+- `akashic-bootstrap` skill 那句「`doi` 欄只放第一個」補上全部的號在哪裡。
+
+## 量測
+
+live store 的唯讀副本（python 複製 `entities/`、`libraries/` 與 `store.yaml` 到暫存目錄，binary 以暫存的 `AKASHIC_HOME` 與 `--library` 執行）：
+
+- 2,563 筆 work，`publication_doi` 2,444 列；
+- 202 筆 work 帶多個 DOI：194 筆兩個、8 筆三個；
+- `publication.doi` 與 `doi_seq = 0` 那一列不一致 0 筆，`doi_seq` 不連續 0 筆，16 個 DOI 掛在不只一筆 work；
+- 用 python 的 duckdb 1.5.5 載入時，publication_doi 的外鍵、主鍵、UNIQUE 全部成立。
+
+## 測試
+
+- `RelationalExportTests` 新增 6 支：三個 DOI 得三列且依序、一個 DOI 一列、沒有 DOI 沒有列、`publication.doi` 等於 `doi_seq` 0；正規形相同的只出一列；只有 `fields.doi` 殘留也有列；新表在 `all` 裡且排在 `publication` 之後；DDL 的外鍵、主鍵、UNIQUE、drop 與載入順序；每張依位置載入的表，DDL 欄位順序與 CSV 表頭一致（涵蓋既有四張）。
+- `ViewExportTests` 新增 1 支：view 匯出只含外延內的 DOI，外鍵閉合。
+- `ExportTablesCLITests` 新增 1 支：真的 binary 寫出三列的 `publication_doi.csv`，`publication.csv` 只有第一個，結尾有那一行。
+- 另跑 `SanitizationBoundaryTests`、`PackageManifestTests`。
+
+負控（逐一改壞、跑測試、反向編輯還原並以 `cmp` 確認與備份逐位元組相同）：
+
+1. 從 `all` 拿掉新表：2 支轉紅（`all` 的排序測試、CLI 測試）。
+2. 每筆只出第一個 DOI：4 支轉紅（RelationalExport 2、View 1、CLI 1）。
+3. 拿掉去重：1 支轉紅。
+4. load.sql 拿掉灌表那一行：1 支轉紅。
+5. DDL 的 `doi_seq` 與 `doi` 對調：欄位順序測試轉紅。
+6. 拿掉 CLI 結尾那一行：CLI 測試轉紅。
+7. CI 那一步：從 fixture 拿掉第二個 DOI，模擬腳本在計數斷言失敗（exit 1）。
+
+## 規則
+
+- `two-kinds-of-edits` 不加列：`export-tables` 不寫 store。
+- `mcp-cli-parity`：`akashic_export` 列與 CLI-only 表的 `export-tables --view` 列都重新確認過，裁決不變。那兩列沒有列出匯出哪幾張表，所以不改。
+- `zero-instance-guards` 不加列：新表對應的是 202 筆實例，不是零實例。
+
+## 誠實邊界
+
+- 原本的裁決只寫在程式註解裡，沒有進 `zero-instance-guards` 的表，觸發條件也沒有任何機制會出聲。本次沒有補這種機制，只把註解改成過去式並寫上日期。
+- 量 live store 副本時另外發現一個既有問題，與本次無關：`load.sql` 的 `UPDATE organization SET parent_id …`（#92 的兩步載入）遇到三層機構鏈就失敗。live store 有 `data-science-statistical-cooperation-center → institute-of-statistical-science → academia-sinica` 這條鏈，python 的 duckdb 1.5.5 報外鍵錯誤；最小重現是三列的自我參照表在同一個 UPDATE 裡設兩層 parent，同一版本下只設一層則通過。CI 用的是 brew 的 duckdb CLI，版本不同，沒有在那裡量過。CI 的 fixture 只有兩層，所以即使同樣會壞也抓不到。上面的 publication_doi 量測是跳過那一句後得到的。
+
+---
+
+# 2026-09-28 被截掉的 validate 明細有出口了：單筆完整明細（#581）
+
+組合式的六族——venue 名字內容、venue 的 names／authorized／variant 近重複、person 近重複、同一 venue 多條 key 邊、同一 work 多個 confirmed literal、重複的判定記錄——在產生訊息那一步就每筆記錄至多列 20 則（`Entry.perRecordWarningCap`），其餘一句「則數已達上限：另有 N 個未列出」。這個上限三個面共有：CLI `validate` 不加面級截斷，但讀的是同一份 `perRecordIssues`，所以被截的那幾則在 CLI、MCP、App 都拿不到，唯一的出路是手讀 YAML。#554 R24（D66）把七處「完整逐行」的假承諾改成誠實措辭，但沒有給出口；這張 issue 就是那個缺口。
+
+## 裁決（使用者 2026-09-28）
+
+出口是**單筆完整明細**，不是全庫的完整列舉模式。上限存在的理由是讀取路徑對整份未信任 store 的求值界限；呼叫端指名一筆之後，輸出的上界就是那一筆自己的組合數，不重開那個洞。對整份 store 放寬仍然不做。
+
+## 改了什麼
+
+**CLI**：`akashic validate --owner <kind>:<key>`。對指名的那一筆不套列出上限，逐行列出它的 per-record 問題（含掃描族裡 owner 是它的那幾則，例如死 verdict、重複判定記錄），末行說明這是完整明細、跨記錄檢查與 quarantine 不在範圍內。這一筆有 error 時非零退出。不帶 `--owner` 的 `validate` 在有記錄被截時多印一行「被截的記錄: N」並指向 `--owner`。
+
+**MCP**：`akashic_doctor` 多一個 `owner` 參數，同一套定址。帶它時回那一筆的完整明細：`total`／`errors`／`issues`／`truncated`／`scope`。輸出進 LLM context，所以仍受 48 KiB 位元組預算（`candidateByteBudget`）、每則截 1,000 字元，截掉時 `truncated` 為 true、`total` 是完整則數。owner 模式唯讀，不重建 index。
+
+**定址**：`<kind>:<key>`，kind 是 work／person／organization／venue／divergence 之一，必填、不猜。2026-09-28 實測 live store 跨 kind 同 key 有 2 個（organization 與 venue 共用 `american-psychological-association`、`american-educational-research-association`），省略 kind 就得在兩筆之間挑一筆。issue 的裁決原文說「person 與 organization 的 key 會撞、實測 2」——重量後撞的是 organization 與 venue，person 與任何 kind 都是 0。其餘拒絕：kind 不在值域（大小寫不折疊）、key 不合 StoreKey（divergence 要 UUID，大小寫都收、正規化成大寫）、找不到（有 quarantine 檔時指路）、同 kind 同 key 兩筆以上（列出各筆的檔名 UUID）。CLI 上，只看字串就判得出來的錯是用法錯誤（exit 64），找不到與重複是執行期失敗（exit 1）。
+
+**不放寬的三樣**：近重複的組內 5,000 對與整筆 100,000 對求值上限（那是 CPU 的界限，觸頂時概括句照樣出現，且改說「單筆完整明細不套每筆 20 組的列出上限」——照抄「每筆記錄最多列 20 組」在完整明細裡是假話）；訊息內部的列舉上限（一組列 3 對、一則列 5 個拼法）；MCP 面的位元組預算。
+
+**實作**：per-record 的組裝抽成 `LibraryStore.perRecordIssues(from:listing:only:)`，`health(from:)` 以 `(.capped, nil)`、單筆明細以 `(.full, owner)` 呼叫同一份——族序、掃描清單、error 先排只有一份。`PerRecordListing`（`.capped`／`.full`）傳進 `Entry.validate`、`Person.validate`、`Venue.validate`、`AuthorizedNames.validateNearDuplicates`、`duplicateVerdictRecordIssues`，寫入閘照舊用預設值。定址在 `RecordAddress.parse`，兩面共用。
+
+**App**：側欄「被截的記錄」的說明與記錄摘要的 help 改成指向 `validate --owner`，不再說「只能讀 YAML」。App 本身沒有加單筆明細的面。
+
+## 誠實邊界
+
+- 同 kind 的重複 key 只有 citekey 與 person key 有跨記錄檢查；venue 與 organization 的重複 key 沒有任何檢查會報（兩筆照常載入）。在這兩個 kind 上，owner 的拒絕是那個重複唯一會出聲的地方，而且只在有人剛好指名那個 key 時出聲。拒絕訊息照實說「目前沒有跨記錄檢查報」。首版的訊息寫成「不帶 --owner 的 validate 會列出」，對這兩個 kind 為假，同輪改掉。補上跨記錄檢查不在本張的範圍，要另開 issue。
+- library 不在定址的值域：它不是 `EntityKind`，也沒有有列出上限的族，不帶 owner 的 `validate` 本來就逐則全列。
+- MCP 的完整明細仍可能被位元組預算截；要一則不漏看用 CLI。
+
+## 測試
+
+- `PerRecordFullListingTests` 9 支：六族各自在 `.full` 下列滿、`.capped` 照舊截；求值上限不跟著放寬且概括句不說假話；單筆明細與全庫依 (族名, key) 篩出的那段逐則相同；定址的拒絕；跨 kind 同 key 以 kind 區分；找不到與同 kind 重複的拒絕（venue 說沒有跨記錄檢查、citekey 指路 validate）。
+- `RecordIssueDetailTests` 3 支（MCP）：25 個配對全列、`truncated` false；300 則長訊息被位元組預算截、`total` 完整；定址拒絕。
+- `ValidatePerRecordCapCLITests` 3 支（真 binary）：不帶 `--owner` 的契約加上指路行；`--owner organization:acme` 25 則全部具名、沒有概括句；缺 kind exit 64、找不到 exit 1。
+- `AuthorizedNameTests` 的機械守衛跟著組裝點搬家。
+- 負控 7 項（逐一拿掉守衛、確認轉紅、反向替換還原、與備份位元組相同）：`.full` 的列出上限（6 支紅）、同 kind 重複 key 的拒絕（1）、掃描族以 owner 篩（2）、MCP 位元組預算（1）、kind 必填（3，含 CLI 與 MCP 各一）、概括句措辭（1）、指路行（1）。
+- 沙箱實跑：scratch store 一筆 25 個尾隨空白名字的 venue，`validate` 列 20 則加概括句與指路行，`validate --owner venue:beta` 列 25 則、無概括句；MCP `akashic_doctor` 帶 `owner` 回 25 則、`truncated` false、不帶 kind 回 `isError`。
+
+## 規則
+
+`mcp-cli-parity`：CLI-only 表 `validate` 列把「不加完整列舉模式……要全部只能讀 YAML——缺口記成 #581」劃掉、寫入本裁決；MCP 表 `akashic_doctor` 列寫入 `owner` 的兩面契約（CLI 面是 `validate --owner` 而不是 `doctor --owner`，理由是 CLI `doctor` 本來就不印 per-record 家族）與面級截斷的有記錄差異。`zero-instance-guards` 加第 38 列（同 kind 同 key 兩筆以上時拒絕，零實例；合併時由 37 重編為 38，venue／organization 的跨記錄檢查記在 #669），附 bullet 與量測腳本。`docs/store-format.md` 家族計數那段補出口。`two-kinds-of-edits` 不加列：`validate` 與 `akashic_doctor` 是讀取面。
+
+---
+
+# 2026-09-28 load.sql 逐層回填上級機構，三層以上的機構鏈載得進 DuckDB（#667）
+
+`export-tables` 的 `load.sql` 載入 organization 分兩步（#92）：先插不含 `parent_id` 的骨架，再用**一句** `UPDATE … FROM read_csv(...)` 回填全部 `parent_id`。機構鏈有三層時，那一句同時設「b→a」與「c→b」，DuckDB 報外鍵錯誤（`Violates foreign key constraint because key … does not exist`），整份腳本中止。live store 有一條三層鏈（`data-science-statistical-cooperation-center` → `institute-of-statistical-science` → `academia-sinica`），所以用 live store 匯出的 `load.sql` 在修之前載不進去。
+
+CI 沒抓到，是因為 `ci.yml` 的端對端 fixture 與 #92 的回歸測試都只有兩層——兩層時一句 UPDATE 回填得完。
+
+## 改了什麼
+
+- **回填逐層、由上而下，一層一句。** 先用遞迴 CTE 從 CSV 算出每個機構的層數（根是第 0 層），存進暫存表 `akashic_organization_level`，再對第 1 層、第 2 層……各下一句 UPDATE。第 k 層回填時，它的母機構（第 k−1 層）已在前一句填好，它的子機構（第 k+1 層）還是 NULL，所以同一句裡沒有任何一列被另一列的新值參照。自我參照外鍵約束保留（#92 的立場：拿掉約束，下游就再也擋不住懸空的 parent）。
+- **層數由匯出端算。** SQL 腳本沒有迴圈，所以要幾句只能在匯出時決定：`RelationalExport.organizationParentLevels(_:)` 從同一次匯出的 organization 表算出最深的一層，`duckDBScript` 依它產生對應句數。這是腳本裡唯一從資料來的東西；資料本身仍走 CSV，「不內嵌資料」的設計不變。
+- **`duckDBScript` 的層數參數刻意沒有預設值。** 預設一層就是 #667 之前的行為，漏傳的呼叫端會安靜地回到三層鏈中止的狀態。
+- **腳本尾端加一句檢查。** CSV 裡帶上級機構、載入後卻還是 NULL 的列（成環，或 `load.sql` 與 CSV 不是同一次匯出、層數對不上）會讓腳本以 `error()` 中止並說出筆數，不留下安靜的 NULL。成環的列到不了根，匯出端不替它們算層數，交給這一句出聲（#179 的 validate 本來就擋環，這裡是載入端的最後一道）。duckdb CLI 的 `.read` 在第一個錯誤就停下並以 1 結束（1.5.5 實測），所以 CI 的端對端步驟會紅。
+- CI 的端對端 fixture 加第三層機構（`grandchild-org` → `child-org` → `parent-org`），並在載入後斷言 `parent_id` 非空的列是 2。README 的 CI 檢查表加一列。
+
+## 量測
+
+live store 的唯讀副本（複製 `entities/`、`libraries/`、`store.yaml` 到暫存目錄，binary 以暫存的 `AKASHIC_HOME` 與 `--library` 執行），duckdb CLI 1.5.5：
+
+- `export-tables` 算出 2 層，`load.sql` 產生 2 句回填；
+- `.read load.sql` rc=0、不印任何東西；organization 13 列、`parent_id` 非空 3 列，與 CSV 的非空 `parent_id` 3 列相同——三層鏈 `data-science-statistical-cooperation-center → institute-of-statistical-science → academia-sinica` 與 `taiwan-international-graduate-program → academia-sinica` 全部回填；
+- 其餘各表的列數與匯出一致（publication 2,563、publication_author 8,372、publication_doi 2,444、researcher 4,575）。
+
+CI 的端對端步驟在本機以 debug binary 跑（去掉 `brew install` 與 release build 兩行）：修好的 binary 通過；**#667 之前的 binary（`8b8002d1`）對新的三層 fixture 報 `Constraint Error: Violates foreign key constraint`、rc=1**——fixture 抓得到這個 bug。
+
+檢查句原本寫成裸 `SELECT error(…) … HAVING count(*) > 0`，通過時 duckdb CLI 會印一個空的結果表，看起來像出了事；改成 `CREATE OR REPLACE TEMP TABLE … AS SELECT error(…)`，通過時不印任何東西，失敗時照樣中止（成環的 fixture 實測 rc=1、之後的句子不執行）。
+
+## 測試
+
+`OrganizationParentLevelsTests`：
+
+- 層數：四層鏈加一條旁支得 3；沒有上級機構得 0；成環的列不計入。
+- 腳本：一層一句、由上而下；層數是多少就幾句；不再有那一句從 CSV 一次回填全部的 UPDATE；層數為 0 時沒有 UPDATE 但保留檢查句。
+- 真的交給 duckdb 跑（本機有 duckdb CLI 才跑，找不到就 skip——端對端的權威是 CI 的步驟）：四層鏈加旁支全部回填；負控：層數給 1（#667 之前能處理的深度），檢查句中止並說出「2 筆的上級機構沒有回填」。
+
+另外用 python duckdb 1.5.5 對同一份 fixture 確認：#667 之前的單一 UPDATE 會報外鍵錯誤（負控重現），逐層版本載得進去。
+
+負控：把逐層的 UPDATE 收回成一句（`l.level >= 1`），四層鏈那一支測試變紅（duckdb 以 1 結束）；還原後綠。
+
+---
+
+# 2026-09-28 MCP 工具描述精簡、`tools/list` 設位元組預算（#578）
+
+`tools/list` 的回應是每個 session、每個呼叫端都要付的固定成本。精簡前它是 **56,382 bytes**（32 個工具；量的是回應那一行的原始位元組，不含換行），比 repo 對單一 MCP 輸出設的 48 KiB（49,152）還大。描述裡累積了每一輪 verify 的裁決編號、R 輪次、issue 考古與理由段落。那些是寫給維護者看的，卻在每次呼叫時付給模型。
+
+使用者 2026-09-27 裁決：先精簡描述，再設預算；預算＝精簡後實測 × 1.25、進位到下一個 1,000。
+
+## 數字
+
+| | 精簡前 | 精簡後 |
+|---|---|---|
+| `tools/list` 回應（bytes，不含換行） | 56,382 | 39,164（−30.5%） |
+| `akashic_resolve_people` | 13,113 | 7,092 |
+| `akashic_resolve_venues` | 7,011 | 4,182 |
+| `akashic_update_venue` | 6,274 | 3,297 |
+| `akashic_enrich` | 4,726 | 3,588 |
+| `akashic_resolve_organizations` | 4,538 | 3,122 |
+| `akashic_doctor` | 2,483 | 1,600 |
+
+各工具的數字是單一工具物件序列化成 UTF-8 JSON 的位元組數（Python `json.dumps(ensure_ascii=False)`，含預設分隔空白）。前後用同一種量法，所以可以比；但各工具加總不等於回應那一行，回應那一行以測試量到的數字為準。
+
+**預算**：39,164 × 1.25 = 48,955 → **49,000**。預算落在 48 KiB 之下，是因為精簡時刻意壓到 39,200 以下。超過 39,200，×1.25 再進位後的預算就會高過單一 MCP 輸出的上限，守衛等於允許工具清單長回 48 KiB 以上。
+
+守衛是 `StdioE2ETests.testToolsListResponseStaysWithinByteBudget`。它 spawn 真的 `akashic-mcp`，依序送 initialize、notifications/initialized、tools/list，再量回應那一行的位元組。比預算之前，它先確認讀到的是 id 2、帶 `result.tools` 且清單非空；量錯一行（錯誤回應、別的 id）或清單是空的，都不算通過。
+
+**negative control**：把預算改成 39,163（實測 − 1），測試失敗，訊息是「tools/list 回應 39164 bytes，超過預算 39163」，這也確認了測試量到的正是 39,164。以反向編輯改回 49,000 後重跑，通過。
+
+## 拿掉的是什麼
+
+- 裁決編號（D20、D23…D73）、R 輪次、verify 列號。
+- issue 考古：「#471 修了 variant 那一半」「在此之前 authorized 沒有判定型寫入面」這類歷史。`judge`／`refute` 描述裡的 `#386`、`#648` 保留，因為 `JudgeReasonCapTests` 用它們定位參數字串。`library` 參數旁的 `#315` 在註解裡，不進 manifest。
+- 理由段落：`drop_author` 的 APA7 §9.12 論證、`split_author` 為什麼收分隔符、`authorize` 與 #553 合併的關係、`add_variant` 的遷移史。
+- 指路的建議（「出路是 drop_venue」「要留在 git 就寫進 commit message」）與重複的句子。各寫入腿的「單獨呼叫」改由工具描述說一次。
+- resolve 三族、libraries、enrich_from_zotero 裡 `\(UnlocatableReason.work)`／`.person` 的內插改成「原因見 akashic validate」。那兩個字串本身就說 validate 會列出是哪一種。
+
+## 契約細節移到哪裡
+
+| 工具 | 從 MCP 描述拿掉的細節、完整版的位置 |
+|---|---|
+| `akashic_resolve_people` | CLI `akashic resolve-people --help`：judge 的寫入集合先驗與 8 MiB 上限、index 重建失敗時的回報、refute 的逐筆 person 先驗、篩選式 `--apply` 對淘汰所得與查過未決的排除、drop_author 記錄的 statement 形、reject 的「同 literal 他 entry 照提」 |
+| `akashic_resolve_venues` | CLI `akashic resolve-venues --help` 的 abstract：同一 work 兩條拼法不同的邊時先到先寫、否決抑制以正規化 literal 為鍵、同一 literal 的另一個拼法也略過 |
+| `akashic_resolve_organizations` | CLI `--undecided`／`--judge`／`--reject` 的 help：單筆 id 長度上限的公式、id 解析的例外、work 層級記錄的後果、verdictNotRecorded 的原因（原因本身也在 payload 裡）、拼法變體包含哪幾種 |
+| `akashic_update_venue` | CLI `akashic update-venue --help` 與 docs/store-format.md §5.7：ZWJ／ZWNJ 的合法脈絡、canonical 的細節、四個名字回報桶與 authorize 各回報桶的意思 |
+| `akashic_doctor` | CLI `akashic validate --help`（`--owner` 那段列出組合式六族、近重複的求值上限）、docs/store-format.md §3.5（duplicateVerdictRecords 不計的那一格） |
+| `akashic_enrich` | CLI `akashic enrich --help`（`--from` 的欄位與 format 門檻；門檻也仍在 MCP 描述裡） |
+
+## 刻意留著的（別處沒有）
+
+- `resolve_people` 列表的全部頂層鍵、每列的欄位（tier 四層的意思、counts、eliminatedPairings、undecidedChecks、unlocatable 兩旗標）、people[ref] 的區辨欄位清單，以及四條上限（48 KB、50 筆、20 個 personRefs、60 筆／2 個異名）。CLI 沒有 `--json`，這些只在 MCP 面；`ServiceTests.testToolDescriptionCoversEveryTopLevelPayloadKey` 也要求頂層鍵出現在描述的前 3,000 字元內。
+- 查過未決的配對以 id 點名時 apply 照寫；judge 的 rule 是 author-judged-per-work、同 literal 在他處會以 confirmed-elsewhere 提名；repoint 的例外（既有的重複邊與 venue 集合不相交的 move 不擋）；resolve_venues 對沿革各段都配對。這四句第一輪精簡時拿掉了，對照後發現 CLI help 與 §3.5 都沒有，改回精簡版。
+- `confirm_tiers` 整句、`verdictsRetired` 截 20 筆（CLI 全列）、enrich 的 items 上限與 provenance 的四個鍵：都是 MCP 面獨有的契約。
+- 每條寫入腿的輸入格式、拒絕類別（每類一個短句）、需要的 store format、呼叫端要讀的回應鍵。
+
+## 合進 #670 之後
+
+rebase 到 #670 之上時，resolve_venues／resolve_organizations 的描述補上 #670 新增的兩個列表旗標（`unlocatableVenueKey`、`unlocatableOrganizationKey`），reject／repoint／demote 的拒絕句改為含 venue。之後 `tools/list` 實測 39,286 bytes（多 122）。預算仍是 49,000：它由精簡當下的 39,164 算出，這 122 bytes 是預算允許的成長，不重算預算（重算會把 ×1.25 疊在已經長過的數字上，預算就會跟著描述一起長）。
+
+## 規則
+
+`mcp-cli-parity.md` 在 MCP 裁決表之後加一段：manifest 有預算、由哪支測試量、描述寫什麼；要調高預算，回 #578 重新裁決。
+
+---
+
+# 2026-09-28 寫不進去的記錄在 load 時就標出來，多檔寫入者不再寫到一半才被拒（#641）
+
+#631 讓 `writeEntry`／`writePerson` 在寫入當下檢查目的檔：同一個 id 的 legacy 拷貝與 `entities/` 檔兩份並存、目的檔被隔離或其實是另一種記錄時拒寫；只有 legacy 一份時改為搬移，但那一份的 key 對不上、不受 git 追蹤或有未 commit 的修改時也拒寫。
+
+這些拒絕本身是對的，問題在**發生的時間**。多檔寫入者一次寫好幾個檔，拒絕若出現在中途，前面幾筆已經落盤、store 被撕成一半。#631 R2 verify 以真 binary 重現了五處：resolve-people 的 `--judge`（作者位已升格、verdict 沒寫）與 `--refute`（逐筆寫到一半）、resolve-organizations 的 apply、resolve-venues 的 `--repoint`／`--demote`，以及 `migrate-identifiers`——最後一處讓 ISSN 從 work 移除卻沒寫進 venue，重跑也救不回。
+
+## 裁決
+
+使用者 2026-09-28 採 issue 提的結構解：**在 load 時就把這類記錄標成「無法唯一定位」**，併進 `unlocatableCitekeys` 的定義。#627／#628 已經在各面接好的閘因此在第一次寫入之前拒絕或略過它們；寫入當下的 #631 檢查留著，當最後一道防線。
+
+## 改了什麼
+
+**load 時的判斷用的是 #631 的同一組前置，不另寫一份。** `entitiesWritePlan` 拆出 `legacyMoveCandidate`（legacy 那一半、不含 git），load 對每一筆讀進來的 work／person 跑 `assertEntitiesDestination` 與 `legacyMoveCandidate`，git 對整批搬移候選只呼叫一次 `filesNotSafelyRecoverable`。答案記在記錄旁的 `FileSituation.unwritableReason`：它不是記錄內容，所以不序列化、不參與相等（WoS 的「unchanged」判定、`changedSlots`、org apply 的「有沒有改到」都比內容）。只有 `entries/` 或 `people/` 裡真的有 YAML 時才判斷——live store 的 legacy 殘留是 0，所以零成本。`decodeCaptured` 的唯讀快照不判斷：它的契約是不重讀磁碟，也沒有寫入者。
+
+**作品側**：`unlocatableCitekeys` 從兩類變成三類（citekey 重複、與另一筆共用 id、檔案寫入時會被拒）。resolve-people、resolve-venues、resolve-organizations 的作者位列、library、tag／link／set-status、enrich 一族、split／un-split／drop／attribute-org 一行不改就拿到第三類。
+
+**person 側新增 `unlocatablePersonKeys`**，兩類：person key 重複、檔案寫入時會被拒。作品側的「共用 id」刻意不收——index 的 people 表以 key 為主鍵，共用 id 不會讓 rebuild 丟掉一筆；entities 佈局下兩筆 person 不可能都住在 `entities/`（檔名就是 id），所以共用 id 必然有一筆是 legacy，那一筆寫入時會被 #631 拒、已經落在第二類；另一筆寫的是它自己的檔，收進來只會多擋住一筆寫得進去的記錄。中途版本曾收了第三類，結果擋住了一份 legacy 佈局測試夾具裡兩個不同 key 共用 id 的 person（寫入以 key 定檔，其實安全），於是拿掉。
+
+接上 person 集合的寫入者，各沿用自己對 `unlocatableCitekeys` 的既有處置：
+
+- resolve-people：`--apply`／`--reject` 整批拒絕、零寫入；`--judge`／`--refute`／`--undecided` 該筆具名略過、其餘照寫；CLI 的篩選式 `--apply` 排除並另列；MCP 列表以 `unlocatablePersonKey` 標出。
+- resolve-organizations：以 person 為 holder 的候選（隸屬）同上——apply／reject 整批拒絕、judge／undecided 該筆略過、列表標 `unlocatablePersonKey`，CLI 篩選式批次排除。`OrgResolver.apply` 自己也不改這些 person（最後一道防線，同 `PersonResolver.apply` 的形）。
+- App 裁決台的 accept：`AdjudicationError.unlocatablePerson` 具名拒絕。
+- authorize-names：`--apply` 的寫入集合裡有無法唯一定位的就在第一次寫入之前整批拒絕。順手把「要寫哪幾筆」算成一份清單再寫——先前 #641 的中途版本用一份複製出來的條件去猜要寫誰，那是同一件事的第二份描述。
+
+**MCP 的 org apply 只寫真的改到的記錄，並先驗整個寫入集合。** 先前它重寫全庫每一筆 person 與 organization，所以與這次候選毫無關係、排在後面的一筆寫不進去時，前面已經寫了隸屬歸戶、verdict 卻沒寫。現在逐位置比對出改到的 person／organization／work，照 `judgeOrganizations` 的既有形在寫入前跑內容閘與 #631 的目的檔檢查。`peopleRewritten`／`organizationsRewritten` 改數真的改寫的筆數（先前前者是全庫筆數、後者漏算上級機構被改寫的 org）。CLI 的篩選式 apply 本來就只寫改到的、逐筆收容。
+
+**migrate-identifiers**：無法唯一定位的 work 整筆列進 blockers、不寫，與既有的「落點 venue 寫不進去」「檔案未受追蹤」同一種處置。它的 ISSN 照樣進 venue 計畫，所以號不會消失，只是 work 上的殘留留著。
+
+**import-wos**：回填（只多不少）要改寫既有記錄，寫之前先問它能不能唯一定位；不能的那一列具名進 `skippedRows`、零寫入、其餘照跑。先前寫入當下被拒時整趟匯入擲出、前面幾列已落盤而報告隨 throw 丟掉；共用 id 的那一格更糟，改寫的是兄弟的檔。
+
+**validate 看得到**：`crossRecordIssues` 對每一筆寫入時會被拒的 work／person 報 warning，說出原因（#631 的那一句）與處置。兩份並存時 load 讀到兩筆、原因相同，同一則只出一次。warning 不是 error：記錄讀得到、內容完好，擋的是寫入；升 error 會讓 `assertNoCrossRecordErrors` 擋下不相干的改名與合併。
+
+**「無法唯一定位」說成一句話**：`UnlocatableReason.work`／`.person` 是 AkashicCore 的兩個常數，二十幾處拒絕與略過訊息、MCP 工具描述、CLI help 都用它。先前每個面各寫一句「citekey 重複或與另一筆 work 共用 id」，第三類加進來之後那句話對它是假的，而二十幾份副本不會一起改。`SanitizationBoundaryTests` 的 programBuilt 表與 `DisplaySinkCoverageTests` 各認得這兩個完整的成員名（常數字面，不是 store 字串）。
+
+## 測試
+
+新檔 `LoadTimeUnlocatableTests` 16 支，每一支寫入者測試都造雙重損壞（legacy 殘留加上未受 git 追蹤、目的檔被隔離或兩份並存），斷言受損記錄的檔案一個位元都不動：
+
+- 定義：三種損壞形都算、受 git 追蹤且乾淨的 legacy 單份不算（它照常被搬移）；person key 重複算、共用 id 單獨不算；entities 佈局下共用 id 只擋 legacy 那一筆；沒有 legacy 殘留時不標任何記錄；檔案處境不參與相等；validate 逐筆報 warning、兩份並存只報一次。
+- 寫入者：judge、refute、apply／reject（與列表的 `unlocatablePersonKey`）、undecided、org 的 apply／reject／judge／undecided、org apply 不碰無關的受損 person 且歸戶與 verdict 一起落地、venue 的 repoint／demote／drop_venue／apply、migrate-identifiers（號進 venue、受損那筆不動、健康那筆照遷）、authorize-names、import-wos（受損那列略過、新的一篇照建、沒寫出第二份）。
+
+另加：`AdjudicationTests.testAcceptRefusesAnUnwritablePersonBeforeAnyWrite`（App 面）、`ResolveVerdictCLITests.testFilteredApplyExcludesAnUnwritablePersonAndWritesTheRest`（CLI 面，真 binary、`AKASHIC_HOME` 指到暫存目錄）。
+
+改寫兩支既有測試，理由都是夾具：`OrgJudgeLegTests` 那支本來用一筆未 commit 的 legacy work 驗「寫入前的整批驗證」，現在那筆在 load 時就被標出、該筆具名略過、其餘照寫（store 狀態不符＝逐筆略過，judge 的既有契約），測試改名並改斷言；`ServiceTests` 的逐筆收容測試原本把凍結記錄放在 legacy 目錄，現在移到 `entities/`——它要驗的是寫入當下的收容，記錄得走得到那一步。
+
+負控四輪，各自以反向編輯還原並與備份逐位元組比對：
+
+1. 關掉 load 時的判斷：14 支轉紅（兩面的定義與全部依賴第三類的寫入者測試；仍綠的是依賴第一、二類的 migrate-identifiers 與只寫改到的 org apply）。
+2. 只拿掉作品側的第三類：4 支轉紅（定義、venue 各腿、WoS、改寫過的 `OrgJudgeLegTests`）。
+3. 逐一拿掉各寫入者的 person 閘、migrate-identifiers 與 WoS 的閘、validate 的 warning、org apply 的「只寫改到的」、CLI 的排除：12 支轉紅，每支對應自己那一道。
+4. 只拿掉 person 側的第二類：10 支轉紅。
+
+## 誠實邊界
+
+- **load 到寫入之間檔案處境會變**（有人在中間 commit 或刪檔）。那一段的撕裂本輪擋不住，寫入當下的檢查仍是最後一道防線。
+- **沒接的寫入者，逐一點名**：`import-zotero` 與 `migrate-provenance` 是逐筆收容，每筆一個檔、寫入當下的拒絕逐筆回報，不撕裂，所以沒接；`fmt` 與 `migrate-person-identity` 直接寫檔、不經 #631；`update-person`／`add-person` 一次寫一個檔。
+- **判斷的前提是 legacy 殘留**：organization 與 venue 沒有 legacy 佈局，不判斷；format 1 的 store 裡 legacy 目錄是正典位置不是殘留，也不判斷。
+- **處置是人的**：validate 說哪一筆、為什麼；把 legacy 檔 commit（之後寫入會搬移它）、刪掉兩份裡的一份、或修好被隔離的目的檔，工具不替人選。
+
+## 規則與文件
+
+`zero-instance-guards` 加第 40 列（零實例：live store legacy 殘留 0，附可重跑的量測）與共通段的一條；`mcp-cli-parity` 的 `akashic_libraries`、`akashic_import_wos`、`akashic_resolve_people`、`akashic_tag`、`akashic_resolve_venues`、`akashic_resolve_organizations`、`akashic_enrich_from_zotero`、`akashic_enrich` 與 CLI-only 表的 `migrate-identifiers`、`authorize-names` 各補一句；`entity-shape-label` spec 的 #631 那條 Requirement 補 load 時的判斷與一個 Scenario。
+
+---
+
+# 2026-09-28 `fields.<鍵>` 的來源 reference 補上 store format 17 的寫入閘（#668）
+
+#517 讓 work 的 `references` 多了一格 `field: fields.<鍵名>`（`entity-backlink-completeness` 第 15 條邊）。那一格落地時**沒有自己的 store format 閘，也沒有 bump**：#517 早 format 17（#457）約 1.5 小時合進來，當時 `StoreVersion.supported` 前後都是 16。
+
+所以存在一批「支援 format 16、但早於 #517」的 binary。它們的 `Entry.validateReferenceAttachment` 沒有 `fields.*` 這一格，封閉的 default 擲錯，那筆 work 被**整檔隔離**、rc=0。而新 binary 照樣把這一格寫進 format 13–16 的 store——與 16／17／18／20 各道閘要防的是同一個形狀。
+
+live store 在 format 18（能讀它的 binary 都晚於 #517），不受影響；受影響的是停在 13–16、可能被舊 binary 讀到的其他 store。
+
+## 改了什麼
+
+- **寫入閘**：`LibraryStore.assertEntryWritable` 對 format < 17 拒寫帶 `fields.<鍵>` reference 的 entry，訊息說要升到幾（與 16／17／18／20 各道閘同形）。門檻是 17 不是 16：17 的每一個 binary 都晚於 #517。
+- **門檻只有一份**：`StoreVersion.workFieldReferenceFormat = 17`，寫入閘與 `enrich` 的事前判斷共用（同 #655 的 `workDateReferenceFormat`）。
+- **`enrich` 在寫入前讀 marker**，低於 17 時**值照補、reference 不寫、理由逐鍵進 `provenanceOmitted`**（鍵是 `fields.<鍵>`），不讓寫入閘在 apply 時擋下整筆——那會連同值一起 `writeFailed`，dry-run 還說「會寫」。這是 #655 對 `date` 已經定下的做法，兩格同形。`AddOnlyEnrichment.DateReferenceCell` 因此改名 `ReferenceCell`、`plan` 多一個 `fieldsReference` 參數。
+- MCP `akashic_enrich` 的描述與 CLI `enrich --from` 的說明同步寫出兩個門檻；`StoreVersion` 的 17 那一條與 `docs/store-format.md` 的 17、20 兩列、第 15 條邊的 `fields.<鍵>` 列一起更新（20 那一列原本寫著「這一格至今沒有自己的閘，另案」）。
+
+**不做資料遷移**：這一格在 format 13–16 的 store 裡若已經寫進去，舊 binary 早就讀不到它，新 binary 照常讀。live store 在 18，零 diff。
+
+## 測試
+
+- `WorkFieldReferenceFormatGateTests`：門檻是 17 且在 `supported` 之內；format 16 拒寫、訊息帶門檻常數、零副作用；format 16 照收識別碼的來源 reference（#394 的門檻不變）；format 17 寫得進去也讀得回來。
+- `EnrichmentFieldsReferenceCellTests`：收不下時值照補、每個鍵各自具名省略、`date` 那一格不受影響；預設 `.writable` 與 #668 之前相同。
+- `EnrichFieldsReferenceFormatServiceTests`：format 16 的 dry-run 不說「會寫」、理由帶 format 與門檻，apply 值照補、沒有 writeFailed、store 裡沒有 reference；format 17 照常寫。
+
+---
+
+# 2026-09-28 enrich 補進去的日期記得出處；作者不記，並說出為什麼（#655）
+
+`akashic enrich` 在來源四欄（`sourceDigest`／`sourceURL`／`sourceRetrieved`／`sourceStatus`）齊備時，替每個補進去的欄位寫一筆 retrieval reference（#517）。但那只涵蓋 `fields` 的鍵與 DOI／PMID／ISBN：從某份存檔補進 `date` 的提案，store 記得值、不記得它出自哪裡；補進去的 `authors` 也一樣，而且報告一句不說。#542 R1 verify 實測到這個缺口，當時只把 CLI 那一行改成說實話。
+
+## 裁決（使用者 2026-09-28）
+
+- **`date` 在第 15 條邊（`Entry.references`）開新的一格 `date`**，不借 `fields.date`。`fields["date"]` 是 `lossless-intake` 收下的另一個格子（2026-09-28 實測 live store 2,563 筆 work 裡 0 筆，但隨時可能出現）；無前綴的 `date` 只能指頂層那一個，與 `fields.type`／頂層 `type:` 同形。
+- **語意逐條比照 `fields.<鍵>`**：不收 value（D2：純量）；不驗 `date` 在場。`date` 在場＝值出自這份來源；`date` 缺席 ＋ 一筆 retrieval＝查過了、這份來源沒給；`date: n.d.` ＋ 一筆 reference＝「這筆作品沒有日期」這件事出自這份來源。後兩者不同：`n.d.` 是關於作品的斷言，缺席是關於來源的。kind 收 retrieval 或帶 digest 的 judgement（空 rests-on 在平面 init 就被擋）。
+- **這是值域擴充，所以 store format 19 → 20。** format-19 binary 的 `Entry.validateReferenceAttachment` 沒有 `date` case，讀到會走封閉 default、整檔 quarantine。
+- **`authors` 不寫 reference。** `field: authors` 那一格已經有主人：作者位記錄（拆分 `拆為 …`、移除 `移除：…`），value 是**已退役**的 literal、kind 只收 judgement。`enrich` 補進去的作者是**在場**的值、來源是一次取得。讓同一個 field 承載兩種相反的語意，讀它的每一處（附著驗證、`staleSplitRecords`、`contradictedRemovalRecords`、un-split）都得先猜是哪一種，那正是 `fields.` 前綴消掉的歧義。理由寫在 `AddOnlyEnrichment` 的型別文件，報告裡逐字說出來。
+
+## 改了什麼
+
+- **核心**（`AddOnlyEnrichment`）：來源齊備且補了 `date` 時多一筆 `field: date` 的 retrieval，與 `fields.<鍵>`、識別碼同一次寫入。`plan` 收一個 `dateReference`（`.writable`／`.unavailable(reason:)`）：core 不讀 store，由呼叫端讀過 marker 後告訴它這一格寫不寫得進去。
+- **item 多一個鍵 `provenanceOmitted`**（欄位 → 理由）：來源齊備、值補了、reference 刻意不寫的欄位。封閉兩鍵：`authors`（一律）、`date`（store format 低於 20 時，值照補、理由說出 store 的 format 與門檻）。它與 `provenancePlanned`／`provenanceWritten`／`provenanceNotWritten` **正交**。刻意不借 `provenanceNotWritten`：那個鍵的語意是「apply 時那一筆寫入失敗」（#542 的「鍵名本身說出事實」），刻意不寫與寫入失敗是兩件事。
+- **service**（`AkashicService.enrich`，CLI 與 MCP 共用）在**寫入之前**讀 marker。低於門檻時讓 core 省略那一格，而不是讓寫入閘在 apply 時擋下整筆：那會連同值與其他欄位一起 `writeFailed`，dry-run 還說「會寫」。
+- **寫入閘**（`assertEntryWritable`）：format < 20 拒寫帶 `field: date` 的 entry。這道閘是其餘寫入者的底線。門檻是一個常數 `StoreVersion.workDateReferenceFormat`，閘、service、MCP 描述、CLI help 都讀它，數字只寫一次。
+- **CLI**：逐欄印「來源未記：<欄位>——<理由>」；只補了不寫 reference 的欄位時，那一行說「補進去的值都不寫 reference，逐欄理由見下」。
+- **MCP**：`akashic_enrich` 的描述與 `date`／`authors` 的 schema 描述說出新行為與 `provenanceOmitted`。
+- `StoreVersion.supported` 19 → 20；`plugin/.claude-plugin/plugin.json`、`mcpb/manifest.json` 的 `Store format 20.`；`docs/store-format.md` 的 format 表加第 20 列，§3.5 新增「work 的 `references`」一節，列出可附著的格、純量格的三種讀法、`date` 不借 `fields.date` 的理由、`authors` 不收 enrich 來源的理由。這一節在此之前不存在，#517 的 `fields.<鍵>` 也沒寫進去。README 的 format 表與 enrich 段同步。
+- `openspec/specs/add-only-enrichment` 的「Source digests are reported, never stored on the work」自 #517 起就是假的，換成現況的 Requirement（三個 Scenario：date 帶來源、authors 不帶、低 format 值照補）。同 #517 對 `provenance-reference` 的處置，沒有走 spectra change；`spectra validate --specs` 全部 valid。
+
+## 測試
+
+- `WorkDateProvenanceTests`（7 支）：`date` 在場、缺席、`n.d.` 三種讀法都寫得進；帶 value 拒絕；離線來源走帶 digest 的 judgement，空 rests-on 拒絕；`date` 與 `fields.date` 是兩格、可並存；`title` 仍拒，訊息列得出含 `date` 的值域。
+- `WorkDateReferenceFormatGateTests`（4 支）：門檻是 20 且不超過 supported；format 19 拒寫而訊息的數字來自常數；format 19 照收 `fields.<鍵>`；format 20 寫得進、讀得回、沒有 quarantine。
+- `EnrichmentDateAuthorsProvenanceTests`（6 支）：來源齊備寫 `date`；`.unavailable` 值照補、理由原樣；`authors` 不寫而理由點名佔用者，硬寫一筆同名 retrieval 也過不了值域；來源不齊只報 `provenanceSkipped`；沒給來源什麼都不說；`date` 已有值時沒有 reference、也沒有省略。
+- `EnrichDateProvenanceServiceTests`（3 支）：format 20 dry-run 說會寫、apply 真的寫；format 19 值照補、寫入不失敗、dry-run 就說出理由；`authors` 的理由進 payload。
+- `EnrichCLITests.testSourceLineAgreesWithPayload` 改寫（真 binary）：只補 date 時說會寫 1 筆；只補 authors 時逐欄印理由；store 退到 format 19 時 dry-run 就印出 format 與門檻。
+- `StdioE2ETests.testEnrichWritesDateReferenceAndNamesWhyAuthorsHaveNone`（真 `akashic-mcp`）：apply 後 `provenanceWritten` 是 `["date"]`、`provenanceOmitted.authors` 點名 `field: authors`、store 裡只有那一筆 reference；`testEnrichSchemaListsEverySourceField` 補斷言描述說出 `provenanceOmitted`。
+- `Format13GateTests`、`KnownLayerEvolutionTests` 的 supported 釘改成 20。
+- **負控**（改壞、跑、以反向編輯還原、`cmp` 對備份逐位元組相同）：
+  - 拿掉 format-20 寫入閘 → `testFormat19RefusesDateReference` 紅。
+  - 拿掉 `date` 格的 value 檢查 → `testDateReferenceTakesNoValue` 紅。
+  - 拿掉整個 `date` 格 → 8 支紅（三種讀法、judgement、兩格並存、enrich 的落地、format 20 讀回）。
+  - service 的事前判斷一律 `.writable` → service 測試與 CLI 測試的 format 19 段紅。
+  - 拿掉 `authors` 的省略理由 → 核心、service、CLI、stdio 各一支紅。
+
+**真 binary 對照**（沙箱 store，`AKASHIC_HOME` 另設）：format 20 的 store 上 `enrich --apply` 寫出 `field: date` 的 retrieval。把同一份 store 的 marker 改回 19、交給 PATH 上的 format-19 世代 binary（`~/bin/akashic`）：`validate` 報那一筆 quarantine、rc=1，`query` 印「（無結果）」、rc=0，那筆 work 消失。新 binary 對 format 19 的 store：date 照補、沒有 reference、逐欄印理由，舊 binary 讀那份 store `validate` rc=0。
+
+## 升級前置（部署由使用者執行）
+
+1. **先升三個 binary**：CLI（`akashic`）、`akashic-mcp`、App，全部換成 v20 世代。任何一個還是 v19，就不要進第 2 步：那個 binary 讀到 `field: date` 會把那筆 work 整檔 quarantine，而且查詢面不報錯。
+2. **再把 live store 的 marker 改成 20**：`store.yaml` 的 `format:` 手改成 `20`。2026-09-28 實測 live store 是 **format 18**。v20 世代的 binary 也懂 19 的形狀，所以直接從 18 改成 20 即可，不必停在 19。
+3. marker 改好之前不要 push store repo（同 15～19 的理由：寫入閘讀 marker、不讀 binary 能力，已寫入的記錄只有 marker 防得住其他 clone 的舊 binary）。
+4. **順序會影響資料**：在 marker 到 20 之前跑 `enrich`，date 會照補但不留來源；升級之後重跑也補不上，因為 date 已經在，add-only 不再動它。要記來源就先升級再補。
+
+## 誠實邊界
+
+- **`authors` 的來源仍然沒有地方記。** 不寫是裁決，不是遺漏；若日後要記，要另開一格，並替會被拆、被移除、被升格而位移的作者位設計定位。那是另一張 issue 的事。
+- **#517 的 `fields.<鍵>` 那一格至今沒有自己的 format 閘。** `assertIdentifierReferencesWritable` 只認三個識別碼欄位，format < 17 的 store 仍寫得進 `fields.<鍵>` 的 reference，而早於 #517 的 format-16 binary 讀到會 quarantine。它沒出事是因為 #517 落地一小時後 format 17 就 bump 了，那是順序的巧合。本次的 `date` 格不依賴巧合，那個既有缺口不在 #655 範圍，另案。
+- 「format-19 binary 會 quarantine」除了依程式碼推得（HEAD 的 `default` 分支），也用 PATH 上的 format-19 世代 binary 實跑過一次（見上方真 binary 對照）；它不是在乾淨 checkout 的 HEAD 上重編出來的 binary。
+- `provenanceNotWritten` 那一格仍沒有專屬測試（要造出單筆寫入失敗需要注入 I/O 錯誤），同 #542 的既有邊界。
+
+## 規則
+
+- `entity-backlink-completeness`：第 15 條邊的值域加 `date`，「兩次擴充」改為「三次擴充」並補 #655 的四點。
+- `mcp-cli-parity`：`akashic_enrich` 列補 #655 的重新確認（裁決不變、契約有改：`date` 的 reference、`authors` 不寫、`provenanceOmitted` 兩面同一條 service 路徑）；#542 那句「date／authors 不產生 reference」劃掉並指向本列末。
+- `two-kinds-of-edits`：`enrich` 列補 #655 的重新確認：種類不變，`date` 的來源是 retrieval；`authors` 那一格只收 judgement，一個決定論式的補值面寫不進去。
+- `zero-instance-guards`：**不加列**。新增的是 format bump 的寫入閘，15～19 的同形閘都沒有列；那張表管的是零實例的守衛、欄位、Requirement 與半吊子路徑，format 閘是版本機制本身。
+
+---
+
+# 2026-09-28 空內容的 digest 不得被引用；服務層的 argv 檢查回到用法錯誤（#654）
+
+#654 收 #546 與 #549 的 R1 verify 留下的三個餘項。本輪做了餘項 3 與餘項 2；餘項 1（`Sources/akashic/Reference*` 的站點歸類）屬 #617 的範圍，那三個檔由另一個 session 持有，本輪沒有動。
+
+## 空內容的 digest 不得被引用（餘項 3）
+
+#546 在 `store-source` 擋下了 0 byte 的內容，但引用端照收它的 digest（`sha256:e3b0c442…`，0 byte 的 SHA-256）：`enrich` 的 `sourceDigest`、`update-person` 的 references、`update-venue --paginated` 與各 undecided 腿的 rests-on、`record-divergence` 的依據、`akashic.sources` 都寫得進去。這個 digest 是常數，任何空輸入都得到它，不指認任何一份存檔；一筆指向它的 reference 說的是「這個值出自一份空的存檔」。
+
+**裁決（使用者 2026-09-28）**：閘放在 `ProvenanceReference.isValidDigest` 本身，不放在 `enrich` 入口——寫入面不只一個，再加上載入，放在共用謂詞一處全部涵蓋。
+
+- `isValidDigest` 對空內容的 digest 回 false。寫入面（寫入閘的 decode canary、`writeDivergence` 的顯式閘、`enrich` 的提案驗證）與載入同一個謂詞：手寫進 YAML 的會讓那筆記錄被隔離。
+- 錯誤訊息說「0 byte」而不說「形狀必須是 …」：這個 digest 的形狀完全合法，說形狀錯是假話。理由句是一份常數（`ProvenanceReference.emptyContentDigestReason`），每個拒絕站點共用。
+- **謂詞拆成兩個**。新增的 `isWellFormedDigest` 只看形狀，用在兩類地方（封閉列舉）：
+  - 位址層：`sources/` 的路徑解析與 `sources/index.jsonl` 的文法。live store 的 index 有一列指向空 blob（#546 之前兩次失敗的抓取留下的），blob 也在。若 index 文法也排除它，那一列會被判成無法解析，而 index 有無法解析的行時 `store-source` 對所有新內容拒寫。
+  - `AuthorListFingerprint` 的持久形：它是作者清單的 domain-separated 雜湊，不是內容位址；空內容的 digest 不可能是它的值，那件事由比對時的「不符」說出來。
+- `migrate-provenance` 遇到 timeline 舊 `source:` 裝著空內容的 digest 時略過、理由說 0 byte，原資料不動（搬成 reference 會在寫入時被拒）。
+
+**零實例**（2026-09-28 唯讀量測，腳本在 `zero-instance-guards` 本輪新增那一列的量測段）：live store 記錄 7,637 筆、`sha256:` 值 95 個，指向空內容 digest 的 0 個；index 95 列，其中 1 列指向空 blob，blob 在場、沒有記錄引用。所以收緊謂詞不隔離任何既有記錄，也不需要遷移。
+
+## 服務層的 argv 檢查回到用法錯誤（餘項 2）
+
+#549 的判準：只看解析後的 argv 就判得出來 → 用法錯誤（exit 64、印子命令 usage）；需要讀 argv 以外的任何東西 → 執行期失敗（exit 1）。CLI 呼叫 `AkashicService` 時，服務丟的錯誤一律變成 1，其中有些只看參數。
+
+**做法**：服務把只看參數的檢查抽成**不碰 store 的 static 函式**，服務方法在讀 store 之前呼叫一次；CLI 的 `validate()` 經新的 `argvCheck`（`Sources/akashic/ArgvCheck.swift`）呼叫同一個函式、把它的錯誤轉成 `ValidationError`。同一件事只有一份描述（`no-compat-fallback`），CLI 不另寫一套判準；`validate()` 在 `run()` 之前，所以 store 缺佈局時用法錯誤不會被搶先。會交錯檢查的迴圈（judge、split……）把迴圈頭的解析原樣搬進 static 的 `parse…Specs`，迴圈改讀解析結果；訊息逐字不變。
+
+### 搬到 `validate()` 的站點（2026-09-28 逐站盤點，不含 `Reference*`）
+
+| 命令 | 參數 | 檢查 | 函式 |
+|---|---|---|---|
+| `set-status` | 狀態值／`--clear` | 省略、互斥 | `checkStatusArguments` |
+| `tag` | `--add`／`--remove` | 至少一個 | `checkTagArguments` |
+| `link` | `--kind` | 值域（先前在讀 entry 之後） | `checkLinkKind` |
+| `link` | `--add`／`--remove` | 至少一個（CLI 自己的檢查，從 `run()` 搬來） | — |
+| `person` | key／`--name` | 空白、互斥、至少其一（最後這條先前排在兩個分支之後） | `personLookupArguments` |
+| `person` | `--in-library` 與 `--name` | CLI 自己的檢查，從 `run()` 搬來 | — |
+| `venue` | key | 空白 | `venueLookupKey` |
+| `store-source` | `--media-type` 等四個 | 不可空白 | `checkStoreSourceArguments` |
+| `add-person` | key、`--orcid` | key 格式（先前只在寫入閘）、ORCID 形狀（先前在讀 store 之後） | `addPersonArguments` |
+| `add-venue` | key、`--names`、`--type`、`--issn` | key 格式（先前只在寫入閘）、type 值域、名字、ISSN | `addVenueArguments` |
+| `update-venue` | `--remove-issn`、`--add-name`、`--add-variant`、`--authorize`、`--type`、`--add-issn`、`--paginated`／`--clear-paginated`／`--judgement`／`--rests-on` | 形狀、理由、重複、兩句矛盾的話、值域、rests-on（先前全在讀 store、確認 venue 存在之後） | `updateVenueArguments` |
+| `update-person` | `--fields` | 欄位名在白名單內、各欄位的形狀（套在一筆空白的暫存記錄上，與服務套在既有記錄上的是同一個函式） | `checkUpdatePersonFields`／`applyUpdateFields` |
+| `record-divergence` | `--candidate`、`--judgement`、`--rests-on`、`--prefers` | `key:shape`（CLI 先前另有一份一模一樣的解析，排在開 store 之後）、候選數、候選鍵格式、不可作候選的形狀、判斷與依據成對、digest、prefers 兩條 | `parseDivergenceCandidates`、`LibraryStore.checkDivergenceArguments` |
+| `resolve-people` | `--judge`／`--refute` | 缺 `=`、三段形、理由空白、重複、同一作者位判給兩人 | `parseJudgeSpecs` |
+| `resolve-people` | `--undecided`／`--rests-on` | 一次的上限、digest、形狀、說明、重複（format 閘仍在讀 store 那一側） | `parseUndecidedSpecs` |
+| `resolve-people` | `--split-author`、`--un-split`、`--drop-author`、`--attribute-org` | 各自的形狀、理由、同一批重複 | `parseSplitSpecs`、`parseUnsplitSpecs`、`parseDropAuthorSpecs`、`parseAttributeOrgSpecs` |
+| `resolve-venues` | `--repoint`、`--demote`、`--drop-venue`、`--undecided` | 形狀、同一條邊兩次、理由、一次的上限、digest | `parseRepointSpecs`、`parseDemoteSpecs`、`parseDropVenueSpecs`、`parseUndecidedSpecs` |
+| `resolve-organizations` | `--undecided`、`--judge` | 一次的上限、rests-on 的 digest、連一個 `@<orgKey>=` 位置都沒有的 id（這一種與列表無關；先前排在 format 閘與 load 之後） | `checkOrgUndecidedCallArguments`、`checkOrgJudgeCallArguments`（兩者共用 `checkOrgIDSpecShapes`，`parseOrgIDSpecs` 逐筆也呼叫它） |
+| `bootstrap-people` | `--json` 與 `--apply` | 互斥（CLI 自己的檢查，從 `run()` 搬來；先前排在目標確認閘與開 store 之後） | — |
+| `enrich-from-zotero` | `--citekeys` | 不得為空（CLI 自己的檢查；先前排在目標確認閘之後） | — |
+
+`resolve-people` 的腿組合檢查本來就在 `run()` 裡、早於開 store，但 `--apply` 時目標確認閘排在它們前面，而閘要解析 registry、解析失敗是 1；本輪把閘移到組合檢查之後（`resolve-venues`、`resolve-organizations` 本來就是這個順序）。
+
+**盤點的對照**：另一份獨立的逐站清單（子代理，92 個只看參數而不在 `validate()` 的檢查）晚於第一版 commit 送達；逐項對照後補上三件——`person` 的「至少其一」、`resolve-organizations` 沒有可切位置的 id、上面兩個排在閘之後的 CLI 檢查與 `resolve-people` 的閘序。其餘各項第一版已涵蓋。
+
+### 仍是 1 的（寫在 `RuntimeFailure` 的 doc，封閉列舉）
+
+- `resolve-people`／`resolve-venues` 的 `--apply`／`--reject` id：要比對這次的候選列表。
+- `resolve-organizations` 每一筆 id 的解析：`@orgKey=` 要在這次列表的 id 上切（沒有可切位置的那一種除外，見上表）。
+- store 狀態：format 閘、記錄是否存在、citekey 是否唯一、venue 有沒有要移除的 ISSN、作者位是否已歸戶。
+- 合併到既有記錄後才判得出來的：`update-person` 的 `validate()` error 與寫入閘對合併後記錄的驗證（references 指名的欄位要存在、digest 的形狀——後者只看參數，但住在寫入閘的 canary 裡）。
+- 輸入檔與 stdin 的內容：`create-entry`、`enrich` 的提案檔、`update-person` 從 stdin 讀的 JSON、`store-source` 讀不到或 0 byte 的檔。
+
+`run()` 裡仍排在開 store 之後的只看 argv 的檢查另列在 doc 的第 4 點，只剩 `query` 的關係旗標組合（刻意留著——`CLIExitCodeTests` 靠它量 `run()` 期間 `ValidationError` 的子命令 usage）。
+
+### MCP 面
+
+兩面拒絕的集合不變，變的是先後：一次呼叫同時有參數錯與 store 狀態不符時，MCP 面也先報參數錯（先前依迴圈順序，可能先報 store 狀態或 format 閘）。`add_person`／`add_venue` 的 key 格式先前由寫入閘擋、訊息是 store 層的，現在服務先擋、訊息具名那個 key。`mcp-cli-parity` 在 MCP 表後加一段記這件事。
+
+## 測試
+
+- `EmptyContentDigestTests`（9 支）：常數就是 0 byte 的 SHA-256；兩個謂詞分開；建構器、寫入閘（person／work／divergence，零寫入）、載入隔離、`enrich`、`migrate-provenance` 都拒且說 0 byte；index 指向空 blob 的那一列不是無法解析的行、`store-source` 照常可寫；fingerprint 的持久形只看形狀。
+- `ServiceArgvExitCodeTests`（8 支，真 binary）：上表每一族在**沒有佈局**的目錄上都回 64、印子命令 usage、訊息是服務的原句、不被缺佈局搶先；對照組：argv 合法時仍走到開 store、回 1、不印 usage。另一支把 config 弄壞讓目標確認閘必然失敗（對照組先確認閘確實回 1），`resolve-people --apply --reject`、`bootstrap-people --json --apply`、空 `--citekeys` 的 `enrich-from-zotero --apply` 仍先回 64。
+- `ServiceArgvBeforeStoreTests`（2 支，MCP 面）：服務指向沒有 store 的目錄，參數錯先於 store 狀態被報出（含 org 兩條腿沒有可切位置的 id）。
+
+負控（改掉、跑、確認紅、反向編輯還原、`cmp` 與備份逐位元組相同）：
+
+- `isValidDigest` 拿掉空內容那一條 → `EmptyContentDigestTests` 6 支、16 個斷言紅。
+- 位址層（index 文法與 `sourceURL`）改回 `isValidDigest` → index 那一支紅（`store-source` 拒寫）。
+- fingerprint 改回 `isValidDigest` → fingerprint 那一支紅。
+- `argvCheck` 不呼叫 body → `ServiceArgvExitCodeTests` 6 支、176 個斷言紅（對照組照綠）。
+- `updateVenue` 與 `judgeAuthorships` 先讀 store 再驗參數 → `ServiceArgvBeforeStoreTests` 2 支、6 個斷言紅。
+- 三處同時失效（`resolve-people` 的閘移回組合檢查之前、`checkOrgIDSpecShapes` 不擋、`personLookupArguments` 拿掉「至少其一」）→ CLI 3 支、MCP 1 支紅，逐一對到被改的那一處。
+- `bootstrap-people` 的互斥與 `enrich-from-zotero` 的空清單在 `validate()` 不擋 → 閘序那一支的這兩格紅（回 1、被壞 config 搶先）。
+
+## 規則與文件
+
+- `zero-instance-guards` 加一列（整合進 main 時是第 41 列；分支上寫的是 37，#658／#581／#648／#641 先進來）與它的量測段、共通段的 bullet。
+- `mcp-cli-parity`：`akashic_enrich` 列補 #654（空內容 digest 整批拒絕，其他收 digest 的面同時生效）；MCP 表後加一段記參數檢查的先後。
+- `docs/store-format.md`：§3.5 規則 3、§2.4 的 `akashic.sources`、「存檔佈局」補位址層只看形狀。
+- `RuntimeFailure` 的 doc：第 2 點改成逐站盤點後的封閉列舉，第 4 點列出仍在 `run()` 裡的站點。
+
+## 誠實邊界
+
+- 那個空 blob 與它的 index 列仍在，清掉它需要一個「移除一筆存檔」的面，目前不存在（與 #544 同族）。
+- `openspec/specs/provenance-reference/spec.md` 沒有改——規範文字寫進 `docs/store-format.md`；spec 要改得走 Spectra change。
+- `update-person` 從 stdin 讀的 JSON 仍是 1：同一份內容從 `--fields` 給是 64、從 stdin 給是 1，那是 #549 邊界 1 的既有裁決。
+- 餘項 1（`Reference*` 的 argv 站點）沒有做，等 #617 那邊的檔案釋出。
+
+---
+
+# 2026-09-28 venue／organization 的重複 key 以 error 出聲，讀取端不再因重複 key 崩潰（#669）
+
+兩筆 venue（或兩筆 organization）持有同一個 key 時，store 沒有任何面報它：`crossRecordIssues` 只查 citekey 與 person key。讀取端的行為取決於它碰巧用哪一種字典建法：
+
+- 以 `Dictionary(uniqueKeysWithValues:)` 建查找表的地方，重複的 key 讓 process **trap**（precondition failure，不是可捕捉的錯誤）：`export-bib`、`apa7Report`、CSL 匯出、Projection、attribute-org 的 org 表、migrate-identifiers 的 venue 表。匯出端連重複的 **person key** 也一樣會崩潰。
+- 以 `uniquingKeysWith: { a, _ in a }` 建表的地方安靜地留第一筆，第一筆取決於檔案的列舉順序。
+
+2026-09-28 實測 live store：venue 485、organization 13，同 kind 重複 key 0 組，是零實例的形狀。可達路徑：手改 YAML、合併兩份 clone、舊 binary、或 entities 佈局下兩個不同 UUID 的檔寫了同一個 key。
+
+## 改了什麼
+
+- **`crossRecordIssues` 對 venue key 與 organization key 的重複報 error**，與 citekey、person key 同級：key 是 `.key(…)` 參照、verdict holder 與每一個寫入面的定位依據。error 也讓改名與合併（`assertNoCrossRecordErrors`）先停下。三個面（CLI `validate`、MCP `akashic_doctor`、App）都走 `crossRecordIssues`，不必逐面接。不同 kind 共用一個 key 不算重複（live store 有 2 個 organization×venue 同 key）。
+- **讀取端的查找表不 trap**：store key 的表改成留第一筆（`uniquingKeysWith: { first, _ in first }`）——選哪一筆是列舉順序、不是判定，validate 的 error 說明了它。
+- **以 key 定位寫入的兩個面拒絕**：attribute-org（把 verdict 寫進那個 organization）與 migrate-identifiers（把 ISSN 搬進那個 venue）遇到重複 key 整批拒絕、零寫入，同 #627 對 citekey 的處置。
+- **同一輪查到同形的第二個來源**：MCP／CLI 的 payload 以**消毒後**的字串當鍵，而 `displaySafe` 會截斷，所以不是單射。`enrich` 的 `provenanceOmitted` 自 #668 起收 `fields.<鍵>`：format 16 的 store 上兩個共用 80 字元前綴的欄位名，真 binary 報 `Fatal error: Duplicate values for key`、rc=133（#668 那一版）。同形的還有 `addedFields`、`residualFields`、`droppedColumns`、兩個 `writeFailed`。全部改成依原始鍵排序後留第一個，與 `fields` 既有的處置相同。**誠實邊界**：兩個鍵撞在一起時報告只列一個，這是顯示面的取捨，store 不受影響。
+- **#581 的定址拒絕訊息改寫**。原本對 venue／organization 照實說「目前沒有跨記錄檢查報這個重複」；本輪之後那句話為假，改成一律指路 validate，測試同時斷言 validate 真的列出它。
+- **守衛**：`DuplicateVenueOrgKeyTests.testNoStoreKeyLookupTableTrapsOnDuplicates` 掃 `Sources/`，`uniqueKeysWithValues` 的來源以 `$0.key`、`$0.citekey` 或 `displaySafe…` 當鍵即紅（多行寫法也算）。唯一留下的 `uniqueKeysWithValues` 是由生成器發、生成即唯一的 ref（註解寫著理由），它的鍵不是這三種。
+- `zero-instance-guards` 加第 42 列，並把第 33 列的量測錨在「沒有對應的 venue 檔」上：新的重複訊息同樣以 `venue key「` 起頭，不錨的話會被數進懸空 venue key。`mcp-cli-parity` 的 attribute-org 與 migrate-identifiers 兩處加註。
+
+**不在本輪**：其餘以 key 定位寫入 venue／organization 的面（resolve-venues／resolve-organizations 的 verdict 寫入、update-venue、venue 合併）仍安靜地留第一筆——它們不看跨記錄 error。比照 #627／#641 做「無法唯一定位」另案記 #670。
+
+## 測試
+
+- `DuplicateVenueOrgKeyTests`：重複的 venue／organization key 是跨記錄 error；不同 kind 共用 key 不報；`bibFile`、`apa7Report`、`cslJSON` 在重複的 person／organization／venue key 下跑完（trap 會讓整個 test process 崩潰，所以「跑完」就是通過）；源碼掃描守衛。
+- `DuplicateKeyServiceTests`：attribute-org 對重複的 org key 整批拒絕、作者位不變；format 16 的 `enrich` 遇到兩個截斷後相撞的欄位名不崩潰。
+- `PerRecordFullListingTests`：定址拒絕的訊息指路 validate，且 validate 真的列出那個重複。
+
+負控：
+
+- 在 `BibExport` 放回一處多行的 `uniqueKeysWithValues`：掃描守衛指名 `BibExport.swift:450`，變紅。
+- 拿掉 venue 那一支跨記錄檢查：直接的測試與「訊息說 validate 會列出」那一條斷言一起變紅。
+- `enrich` 的崩潰用真 binary 重現：#668 那一版 rc=133，本輪 rc=0、省略理由照常印出。
+
+---
+
+# 2026-09-28 venue／organization 的 key 重複時，以 key 定位的寫入面不再猜寫進哪一筆（#670）
+
+#669 讓 venue／organization 的重複 key 成為跨記錄 error：改名與合併（`assertNoCrossRecordErrors`）因此先停，讀取端不再崩潰。另外兩個以 key 定位寫入的面在重複時整批拒絕：attribute-org 與 migrate-identifiers。
+
+其餘寫入面不看跨記錄 error，仍安靜地寫進第一筆（依列舉順序，不是判定）：
+
+- resolve-venues 的 apply／reject／repoint／demote／undecided（verdict 寫進 venue）
+- update-venue
+- resolve-organizations 的 apply／reject／judge／undecided（verdict 寫進 organization，上級機構那一格的 holder 也是 organization）
+
+2026-09-28 live store 同 kind 重複 key 0 組，零實例。
+
+## 改了什麼
+
+比照 #627／#628／#641 對 citekey 與 person key 的「無法唯一定位」：
+
+- **`unlocatableVenueKeys`／`unlocatableOrganizationKeys`**（`Collection<Venue>`／`Collection<Organization>` 的 accessor，與 `unlocatableCitekeys` 同檔）。只有一類：同 key 兩筆以上。venue 與 organization 只住在 `entities/`、沒有 legacy 殘留，所以沒有 `FileSituation` 那一半。理由字串 `UnlocatableReason.venue`／`.organization`。
+- **呼叫端顯式點名的腿整批拒絕、零寫入**：
+  - update-venue
+  - resolve-venues 的 reject、demote，以及 repoint（兩端任一重複都拒絕：新的一端寫 confirmed、舊的一端寫 rejected）
+  - resolve-organizations 的 apply／reject
+- **store 狀態不符時逐筆略過的腿，這一類也具名略過**：
+  - resolve-venues 的 apply（D33 的既有契約，`skippedUnlocatable`）
+  - 三個 resolve 族的 undecided
+  - resolve-organizations 的 judge
+  - CLI resolve-organizations 的篩選式批次：排除並另列，逐列說出是 work、person 還是 organization 那一格
+- **列表**：resolve-venues 的候選列帶 `unlocatableVenueKey`，resolve-organizations 的帶 `unlocatableOrganizationKey`（與既有的 `unlocatableCitekey`／`unlocatablePersonKey` 並列，旗標名說出是哪一格）。
+- **resolve-organizations 的「無法唯一定位」改成窮盡 switch**：原本 `.organization` holder 一律回 false（「organization 只住在 entities/」）。那只對 #641 的檔案狀態那一半為真，對重複 key 不成立。CLI 那份原本是兩個 `if case` 加一個預設的 false，同步改寫。
+- **index 重建對重複的 venue／person key 留第一筆**（`INSERT OR IGNORE`）：在此之前 PRIMARY KEY 擲錯，而寫入面在檔案落地**之後**才重建 index，所以對同一個 store 裡不相干記錄的一次合法寫入會回報失敗、index 停在舊的。index 是衍生層，留第一筆與 #669 讀取端的處置一致。`doctor` 在有跨記錄 error 時本來就不重建，行為不變。
+- `mcp-cli-parity` 的 update_venue、resolve_venues、resolve_organizations 三列加註；`zero-instance-guards` 第 42 列原本把這一格記為「另案 #670」，改成說明已補上。
+
+**MCP 描述**：兩個 resolve 工具的描述在本輪沒有提到新的兩個列表旗標（#578 當時正在精簡那個檔）。#578 合進來時一併補上：resolve_venues 列 `unlocatableVenueKey`、reject／repoint／demote 的拒絕含 venue；resolve_organizations 列 `unlocatableOrganizationKey`。
+
+## 測試
+
+`DuplicateKeyWriteRefusalTests`（兩筆同 key 不同 UUID 的 venue／organization）：
+
+- venue 的候選列有 `unlocatableVenueKey`；apply 以 `skippedUnlocatable` 具名略過、entry 不動；reject、repoint、demote、update-venue 都整批拒絕、零寫入；undecided 具名略過。
+- organization 的候選列有 `unlocatableOrganizationKey`；apply、reject 整批拒絕；judge、undecided 具名略過；零寫入。
+
+負控：兩個 accessor 改回空集合，5 支全紅（14 個斷言失敗）；還原後綠。
+
+`testVenueApplySkipsTheCandidateByName` 第一次跑時紅在 index 重建的 `UNIQUE constraint failed: venues.key`，而不是斷言——index 那一項就是這樣找到的。
+
+---
+
+# 2026-09-28 歧異記錄可以放棄了（#586）
+
+歧異記錄有記錄面（`record-divergence`）、讀取面（`divergences`）與合併面（`resolve-divergence`），沒有移除面。一筆記錄撞上沒有合併管線的 shape（organization，`zero-instance-guards` 第 24 列裁「暫不做」的那個），或記錯了，唯一的出路是手改 YAML。
+
+## 改了什麼
+
+**移除面，兩面同契約**：CLI `dismiss-divergence <id> --reason … [--dry-run]`，MCP `akashic_dismiss_divergence`（`id`、`reason`、`dry_run`），同走 `dismissDivergence`。
+
+- **只刪那筆問題記錄**，候選實體與參照都不動。
+- 理由必填，只進報告（全文不截斷），不寫進 store、不改 store format——使用者 2026-09-27 對移除面一族（#572／#586／#588）的裁決。
+- 刪除前要求記錄檔已 commit、沒有未提交修改（`assertRecordsRecoverable`）；store 不在 git 工作樹同樣拒絕。
+- 帶本 binary 不認得的欄位的記錄不刪（與 `resolve-divergence` 的 #75 同一條理由），訊息指向升級 binary。
+- 乾跑只回報要刪哪一筆。
+- CLI 不過目標 store 確認閘：以 UUID 定位，指錯 store 只會找不到。
+
+## spec
+
+Spectra change `divergence-dismissal`：`divergence-record` 加一條 Requirement「Dismissing a question SHALL delete only its record」。既有的「Deleting a record without rewriting its references SHALL NOT be offered」指的是被併的**候選實體**；`resolve-divergence` 的程式註解先前把它讀成「放棄一筆歧異只能手改」，那個註解同輪改寫。
+
+## MCP／CLI parity
+
+MCP 工具 31 → 32。它與 `resolve-divergence` 的 CLI-only 裁決不矛盾：那一格缺席的理由是合併＋全庫改寫＋刪檔不可逆；本面只刪一筆記錄且 git 有副本，而記錄面本來就在 MCP 上——只有記錄面沒有移除面，記錯的代價會落在手改 YAML。
+
+## 測試
+
+`DivergenceDismissalTests` 6 支：只刪記錄且候選逐欄不動、理由全文；理由空白或過長拒絕；不在 git 與未提交各拒絕；乾跑不寫；id 不存在或不合法；未知欄位拒絕。負控：拿掉理由檢查與 commit 閘，對應測試轉紅。
 
 ---
 
