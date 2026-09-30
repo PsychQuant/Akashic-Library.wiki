@@ -6,10 +6,17 @@
 **2026-09**
 
 - [2026-09-30 import-zotero 的「已覆寫／已拿掉」清單只記寫進去的那一筆（#702）](2026-09-30-zotero-report-after-write)
-- [2026-09-30 trigger-coverage 看得見宣告範圍裡不受保護的檔（#690，觸發範圍待裁決）](2026-09-30-trigger-coverage-declared-scope)
+- [2026-09-30 trigger-coverage 看得見宣告範圍裡不受保護的檔；census-parity 涵蓋整個 Sources/（#690）](2026-09-30-trigger-coverage-declared-scope)
+- [2026-09-30 sources/ 單份上限 256 MB、SHA-256 與複製逐塊、補存時比對既有 blob（#703）](2026-09-30-sources-size-cap-streaming-hash)
 - [2026-09-30 S2 節流在鎖內保證兩次放行的間隔（#701）](2026-09-30-s2-release-spacing)
+- [2026-09-30 import-zotero 的 residualFields 說的是「讀到的」（#704）](2026-09-30-residual-fields-means-read)
+- [2026-09-30 pre-push 改跑被推送的工作樹自己的 hook（#697）](2026-09-30-pre-push-runs-worktree-hook)
 - [2026-09-30 tracked 檔不再寫死個人家目錄的絕對路徑（#688）](2026-09-30-no-personal-home-paths)
 - [2026-09-30 migrated-guard-control 改看負控的實體；official-validate 補上負控（#689）](2026-09-30-migrated-guard-control-artefacts)
+- [2026-09-30 寫了、但搬移後的 legacy 拷貝沒刪掉的那一筆，各寫入者統一記在成功那一側（#705）](2026-09-30-legacy-copy-reported-as-written)
+- [2026-09-30 守衛稽核的 R2 verify 修正（#689、#690）](2026-09-30-guard-audit-r2-fixes)
+- [2026-09-30 enrich 的來源欄位走 #674 的 retrieval 形狀檢查；references 空陣列兩面都拒絕（#695）](2026-09-30-enrich-retrieval-shape-and-empty-references)
+- [2026-09-30 GitHub Actions 釘到 commit SHA（#706）](2026-09-30-actions-pinned-to-sha)
 - [2026-09-29 同一個 Zotero 來源被多筆 entry 宣稱時，匯入不猜、doctor 報出來（#610）](2026-09-29-zotero-source-single-claim)
 - [2026-09-29 活著的 Zotero 來源有了移除面；沒記 library_id 的附加來源出聲；多筆宣稱的來源復原時 orphan 標記照清（#680、#679、#682）](2026-09-29-zotero-source-removal)
 - [2026-09-29 Zotero 匯入：附加來源的比對先於 legacy 裸 key，且裸 key 的「已被其他 library 持有」看附加來源（#607）](2026-09-29-zotero-legacy-match-order)

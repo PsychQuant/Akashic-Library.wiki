@@ -1,6 +1,6 @@
 # Changelog
 
-全部 168 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
+全部 175 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
 
 ---
 
@@ -30,11 +30,34 @@
 - 識別碼被拿掉（`fieldsRemovedByPull` 的 `doi`／`pmid`／`isbn`）在寫入失敗時不記，這一半沒有專屬測試；它與 `fields` 的減法在同一個 `if` 裡，成功那一半由既有的 `testClearingAnIdentifierUpstreamIsReported` 釘住。
 - `residualFields` 仍在每個 Zotero 條目讀進來時就計數，不論這一趟有沒有寫（含未變動與被多筆宣稱而略過的條目）。它的說明是「以原名入庫的欄位」，對寫入失敗的那一筆不精確。它的語意是「讀到的條目帶哪些未對映欄位」，改成只算寫入成功的會連未變動的條目一起拿掉，不在這次範圍。
 
+## R1 verify 修正（2026-09-30）
+
+六席（requirements、logic、security、regression、devil's advocate、Codex）。與本 issue 有關的兩個 LOW；Codex 與 security 席沒有發現。
+
+### 識別碼那一半補上測試
+
+logic 席與 DA 席實測：把識別碼的記錄移回 `guardedWrite` 之前，三支相關測試都照綠。`testWriteFailureIsNotReportedAsPreservedOrPruned` 的書另帶一個 Zotero 沒給的 DOI（pull 會把它清掉），而那一筆寫不進去，`fieldsRemovedByPull` 必須不含 `doi`。反向編輯（識別碼的記錄移回寫入之前）時這一支紅，量到 `["annotation": 1, "doi": 1]`。上面〈誠實邊界〉第一條因此不再成立。
+
+### 寫了之後才擲錯的那一筆
+
+DA 席指出：`LibraryStore.writeEntry` 先寫 `entities/<id>.yaml`，**之後**才刪 #631 搬移的 legacy 檔。刪不掉時內容已經寫進去，`guardedWrite` 卻回 false，三個清單都不記——方向從誤報變成漏報，issue 與本檔的前提「寫入擲錯的那一筆沒有寫」在這個角落不成立。
+
+- `writeEntry`／`writePerson` 刪 legacy 檔失敗時改擲 `StoreIOError.legacyCopyNotRemoved`（先前是 Foundation 的原始錯誤）。訊息說已寫入哪個檔、哪個 legacy 檔沒刪、原因，以及「同一筆記錄現在有兩份，load 會把它標成無法唯一定位」。`atomicWrite` 本身在搬進目的檔之後沒有會擲錯的步驟，所以這是寫入之後唯一會擲錯的地方。
+- `ZoteroImporter.guardedWrite` 遇到它時回 true：那一筆照寫入成功記（`updated`、`authorsOverwritten`、`fieldsRemovedByPull`），`writeFailed` 同時帶那句訊息。`ImportReport.writeFailed` 的說明寫明這個例外；CLI `import-zotero` 那一行的標題從「單筆寫入失敗，已略過續跑」改成不說「已略過」。
+- 新測試 `testWriteThatLandsBeforeLegacyRemovalFailsIsReportedAsWritten`：文章只剩一份受 git 追蹤的 legacy 檔，`entries/` 設成唯讀，import 之後內容在 `entities/`、legacy 檔還在，文章在三個清單裡，`writeFailed` 的訊息以「已寫入」開頭。以 root 執行、權限擋不住刪檔時 skip。
+- 反向編輯：`guardedWrite` 把它當成沒寫 → 新測試紅（三個清單空）；`writeEntry` 刪 legacy 失敗時擲原始錯誤 → 新測試紅。
+
+**範圍**：`legacyCopyNotRemoved` 對所有經 `writeEntry`／`writePerson` 的寫入者都會擲，它們的錯誤訊息因此說得出「已寫入」；但只有 import-zotero 的報告改成照寫入成功記。其餘寫入者（resolve-people、enrich 等）遇到它時仍把那一筆算成失敗，沒有在這一輪逐一檢查。
+
+### residualFields 的說明
+
+`ImportReport.residualFields` 的說明補上計數的時機（讀進每個條目時，不論寫沒寫），與上面〈誠實邊界〉第二條一致。
+
 ---
 
-# 2026-09-30 trigger-coverage 看得見宣告範圍裡不受保護的檔（#690，觸發範圍待裁決）
+# 2026-09-30 trigger-coverage 看得見宣告範圍裡不受保護的檔；census-parity 涵蓋整個 Sources/（#690）
 
-#690 問的是：`akashic-guards network-confinement`（#664）掃整個 `Sources/`，而唯一跑守衛的 CI workflow（`census-parity.yml`）只在 `Sources/` 的幾個子路徑改動時觸發。這一輪先量，再讓 `trigger-coverage` 說出真實狀態；**觸發範圍本身沒有改**——擴大 macOS runner 的觸發面是計費決定，留給使用者裁決。
+#690 問的是：`akashic-guards network-confinement`（#664）掃整個 `Sources/`，而唯一跑守衛的 CI workflow（`census-parity.yml`）只在 `Sources/` 的幾個子路徑改動時觸發。先量，再讓 `trigger-coverage` 說出真實狀態；擴大 macOS runner 的觸發面是計費決定，交給使用者裁決。使用者選 A，`census-parity.yml` 的 `paths` 加 `Sources/**`（見文末〈裁決落地〉）。下面兩節〈改了什麼〉〈負對照〉寫的是裁決之前的狀態（清單兩條），保留原文。
 
 ## 量到的東西（2026-09-30）
 
@@ -64,9 +87,9 @@
 
 另在暫存目錄以 `swiftc` 各編一支弄壞的守衛：拿掉整段範圍檢查（基準就紅，因為兩條已知缺口對不到而報「已經沒有缺口」）、拿掉「清單過期」檢查（第二格回到 rc=0）、把所有缺口都當成已列管（第一格回到 rc=0）。
 
-## 沒有改的：觸發範圍
+## 裁決之前：觸發範圍留給使用者
 
-三個選項與代價寫在 #690 的回報裡，等使用者裁決。選定之後這一段的已知缺口清單跟著改：擴大觸發面時清單兩條要拿掉（守衛會提醒），決定只靠 pre-push 時把清單的理由從「待裁決」改成那個裁決。
+第一輪沒有改觸發範圍，三個選項與代價寫在 #690 的回報裡。裁決後的處置見下一節。
 
 ## 裁決落地：`census-parity.yml` 涵蓋整個 `Sources/`（2026-09-30）
 
@@ -79,7 +102,159 @@
   - 原本那一格「已知缺口已經不在、清單那一條卻沒拿掉」：改成「拿掉 `Sources/**` 之後，讀整個 `Sources/` 的兩支守衛必須直接失敗」。
   - 結果 39/39。
 - **反向編輯負控**：把兩條 #690 豁免加回清單，守衛的 baseline 直接變紅（過期豁免檢查報「已經沒有缺口」）；還原後 39/39。
-- **代價**：改 `Sources/` 的 push 會多跑一個 macOS job（10× 計費），依近 30 天的 commit 估，每月至多約 23 次。CI 目前帳務擱置，實際成本在帳務恢復後才會發生。
+- **代價**：改 `Sources/` 的 push 會多跑一個 macOS job（10× 計費），依近 30 天的 commit 估，每月至多約 23 次。CI 目前帳務擱置，實際成本在帳務恢復後才會發生。（R1 verify 更正：這個數重算不出來，「至多」也不成立，見下節。）
+
+## R1 verify 修正（2026-09-30）
+
+六席（requirements、logic、security、regression、devil's advocate、Codex）。與本 issue 有關的有兩個 MEDIUM、十個 LOW；Codex 對 #690 沒有報告。
+
+### 宣告範圍檢查的兩個判斷補上負控
+
+裁決 A 之後改寫的兩格都靠拿掉 `Sources/**` 讓 paths 不成立，只釘住 paths 比對。DA 席實測：把「workflow 有跑這支守衛」改成恆真，或拿掉 `paths-ignore` 的判斷，`trigger-coverage-mutations` 仍 39/39；在暫存目錄新增一個 `paths: Sources/**` 卻只跑 `echo` 的 workflow，突變版報「無缺口」，把缺口藏起來。加兩格：
+
+- `ci.yml` 的 paths 加 `Sources/**`（它不跑守衛）、`census-parity.yml` 拿掉 `Sources/**` → 仍是缺口。
+- `census-parity.yml` 加一條 `paths-ignore: Sources/AkashicS2/**` → 那一片改動時守衛不跑，是缺口。
+
+### 已知缺口清單改成資料檔
+
+使用者 2026-09-30 裁決：機制留著、清單清空。但清單是編譯期常數時，harness 改的是 copy 裡的檔、改不到 binary，「已知缺口」（`⊘`，rc=0）與「列了卻已經沒有缺口」兩條分支沒有任何格子走得到（requirements、logic、regression 三席）。改成 `.githooks/acknowledged-ci-gaps.txt`：一行一條，守衛檔、宣告的樣式、`#<issue>`，TAB 分隔；`#` 開頭的行與空行略過；格式不對的行是缺口。檔案只有檔頭註解。它進了受保護清單（`trigger-coverage` 讀它），棘輪以 `protected-ratchet --accept` 更新為 61 條。
+
+三格：清單有一條而缺口已經不在（過期，rc=1）；拿掉 `Sources/**` 並把兩支守衛列進清單（rc=0，兩條 `⊘`，沒有缺口、沒有警告）；清單有一行少一欄（rc=1）。`TriggerCoverageMutations.swift` 為第二格加一種預期（`isKnownGap`）。44/44。
+
+`TriggerCoverage.swift` 的 doc comment 仍寫「封閉列舉，只有這兩條」「由 #690 裁決」，與空清單矛盾；已知缺口的訊息寫死「待裁決」。兩處都改成描述現況（「有 issue 追蹤」）。`zero-instance-guards` 加第 70 列記這個保留的決定。
+
+### 反向編輯
+
+在暫存目錄複製 `Sources/akashic-guards/`、改 `TriggerCoverage.swift` 一處、以 `swiftc` 編成另一支 binary，對一份複製的 repo 跑 `trigger-coverage-mutations`（工作樹不動）。五個 mutant：「workflow 有跑守衛」恆真、不看 `paths-ignore`、不檢查過期、忽略清單、格式不對的行不報。每一個都只讓它對應的那一格失敗（43/44）。
+
+### 代價的說法
+
+「依近 30 天 commit 估每月至多約 23 次」重算不出來（requirements、regression、DA、security 四席）：觸發以 push 與 PR 更新計，不以 commit 計；`pull_request` 用同一份 paths anchor，只算 push 也漏了 PR。改成可重跑的參考量，不宣稱上界：
+
+2026-08-31 到 2026-09-30（臺北時間），`cbc7d400` 以前 558 個 commit 裡，碰 `Sources/` 的 325 個、分布 25 天；其中舊 paths（加 `Sources/**` 之前的那十四條）一條都沒碰到的 56 個、分布 12 天——這些 commit 在裁決 A 之前不會觸發這個 workflow。它不是上界，也不是嚴格的下界：多天的 commit 可以合成一次 push，一天也可以 push 多次，PR 的每次更新另算。
+
+```bash
+TZ=Asia/Taipei git log cbc7d400 --since=2026-08-31T00:00:00+08:00 --until=2026-09-30T23:59:59+08:00 \
+  --date=format-local:%Y-%m-%d --format=@%ad --name-only
+# 以 @ 開頭的是日期行，其餘是那個 commit 動到的檔。逐 commit 判斷「有沒有 Sources/ 的檔」與「有沒有檔符合舊 paths」
+# （GitHub 的語意：`**` 跨目錄、`*` 不跨 `/`），再數相異的日期。
+```
+
+`census-parity.yml` 的註解與 `CLAUDE.md` 的 CI 成本段同步改寫，`CLAUDE.md` 的觸發點表與「第四維」那一列補上 `Sources/**`。workflow 檔頭「範圍刻意窄」那一句標明只描述 #407 當時。
+
+### 另外
+
+- 「宣告用中間萬用字元」那一格原本注入 `Sources/*/*.swift`，第一輪因為新檢查會多報一條缺口而換成 `Sources/*/Venue.swift`。裁決 A 之後那個理由不在了（regression 席實測改回去只剩預期的警告），改回真守衛用的形式。
+- `026e3c03`（本 issue 裁決落地的 commit）同時帶了 `plugin/CHANGELOG.md` 裡 #608、#694、#696 的一段（`akashic_import_zotero` 的回應形狀改變），與 #690 無關。內容本身對；歷史不改寫，記在這裡，追 #696 時從這一行找得到。
+- 不修：security 席建議把 actions 改用 SHA 釘住、檢查 fork PR 的核准設定。那是既有狀態，不在 #690 的範圍；`permissions: contents: read`、`persist-credentials: false`、沒有 `secrets`、沒有 `pull_request_target` 已確認。
+
+## R2 verify 修正（2026-09-30）
+
+六席。與本 issue 有關的：Codex 一個 MEDIUM（兩格負控的 workflow 注入不是 Actions 收的設定）、regression 一個 MEDIUM（格式閘的 `#<issue>` 與「樣式相等」沒有負控），另有八個 LOW（其中三個是同一件事：doc comment 指錯列）。逐條處置、mutant 與結果見 `changelog/2026-09-30-guard-audit-r2-fixes.md`。
+
+- 〈R1 verify 修正〉那兩格（`ci.yml` 加 `paths:`、`census-parity.yml` 加 `paths-ignore:`）都讓同一個事件同時有 `paths` 與 `paths-ignore`，GitHub Actions 不收。改成：`ci.yml` 的事件篩選整段換成單一的 `paths: Sources/**`；`census-parity.yml` 的 `push` 照舊只有 `paths`，`pull_request` 改成只有 `paths-ignore: Sources/AkashicS2/**`。兩個 mutant（「workflow 有跑守衛」恆真、不看 `paths-ignore`）各自仍只讓對應那一格失敗。
+- 清單解析：第三欄改用 `\A#[0-9]+\z`；CRLF 行尾去掉行尾的 `\r`；同一個守衛、同一個樣式列兩次是格式不對（具名兩個行號）；條目對不到任何宣告時說「對不到」，不說「已經沒有缺口」。
+- 負控加五格（第三欄不是 `#<issue>`、第一或第二欄空、樣式與宣告不同、CRLF、重複），49/49。
+- `TriggerCoverage.swift` 的 doc comment 指向第 48 列，改成第 70 列；第 70 列的量測加正對照（rc 與 `✓` 行數），分得出「沒有缺口」與「這個 binary 沒有範圍檢查」。
+
+---
+
+# 2026-09-30 sources/ 單份上限 256 MB、SHA-256 與複製逐塊、補存時比對既有 blob（#703）
+
+#703 問三件事（b16v verify 第 15、16 則，#606 R2 之後留下的）：`store-source`、`SourceStore` 與 `copy-zotero-attachments`（含乾跑）都把整份檔讀進記憶體，而群組 library 的附件可能是別人放進去的；`copy-zotero-attachments` 判斷「已連過」只看 blob 在不在、index 有沒有條目，被截短或換掉的 blob 看不出來。使用者 2026-09-30 裁決：「三件都做，上限 256 MB」——超過的略過並具名、不截斷；SHA-256 逐塊；補存時比對既有 blob 的內容，不一致具名回報、不覆寫。
+
+## 量到的東西（2026-09-30，唯讀）
+
+| | 檔數 | 合計 | 最大單檔 |
+|---|---|---|---|
+| Zotero storage | 2,817 | 61,047,841 bytes（`du -sh` 66 MB——磁碟用量，不是檔案大小） | 5,499,190 bytes |
+| `sources/`（含 `index.jsonl`） | 104 | 19,820,273 bytes | 3,912,063 bytes |
+
+上限 268,435,456 bytes 是 Zotero 最大單檔的 **48.8 倍**。裁決裡的「約 46 倍」是 256 MB／5.5 MB 的粗算（分子是 MiB、分母是 10⁶ bytes）；兩個數都寫出來，重量腳本在 `zero-instance-guards` 第 72 列的量測段。超過上限的檔兩處都是 0。
+
+## 改了什麼
+
+### 1. 上限：一個常數
+
+`LibraryStore.maxSourceBytes`＝268,435,456（`Sources/AkashicStoreIO/SourceStore.swift`）。讀它的地方：
+
+- `SourceStore.storeSource`（`Data` 與 `FileHandle` 兩個入口，同一條路徑）：看得到大小的先比（不讀），讀的時候超過就停。
+- `AkashicService.storeSource(path:)`——`store-source`（CLI）與 `akashic_store_source`（MCP）共用：`fstat` 判大小，超過就整個拒絕，訊息說出路徑、實際大小與上限。
+- `ZoteroStorageFile.locate`（lstat 的大小）與 `ZoteroStorageFile.openVerified`（descriptor 的 `fstat`）。
+- `copy-zotero-attachments`：計畫（含乾跑）與複製兩段都經上面兩個。
+
+各函式的 `limit` 參數是測試接縫，預設值就是這個常數；對外沒有任何入口能改它。給人看的寫法只有 `LibraryStore.sourceCapDescription`（`268435456 bytes（256 MB）`）。
+
+### 2. 逐塊
+
+- 讀取與 digest 住在新檔 `Sources/AkashicStoreIO/SourceChunks.swift`（`SourceStore.swift` 加上這一輪會超過 800 行）。唯一的讀取迴圈是 `LibraryStore.pump`：每次至多 `sourceChunkBytes`（1 MiB）。`contentDigest(reading:)` 與 `storeSource(contentsOf:)` 都經它；`contentDigest(of:)`（整份 `Data`）與逐塊的入口共用同一個 `digestText`，digest 的形狀（`sha256:` + 64 個小寫 hex）不變。
+- **存檔改成兩遍**：第一遍只算 digest、不寫任何東西（要知道 digest 才知道位址、才能問那條路徑的版控排除）；排除驗證過了，第二遍逐塊寫進同一個分片目錄裡的暫存檔（`O_EXCL` 建立），邊寫邊再算一次，兩遍相同才以 `renamex_np(RENAME_EXCL)` 放上位址。兩遍之間內容變了（或長過上限）就刪掉暫存、不落地（`.refused(.changed)`／`.tooLarge`）。
+- **暫存檔的路徑也過排除驗證**：只排除 blob 名、不排除暫存名的規則（例如 `sources/??/[0-9a-f]*`）會讓第三方位元組暫時落在一個沒被排除的路徑上；拒寫、什麼都不留。代價是新寫一個 blob 多一次 `git check-ignore`。
+- **位址上已有東西就不寫**（任何種類，lstat 語意）。先前用 `fileExists`（跟隨 symlink）加 `Data.write(.atomic)`：懸空的 symlink 會被當成「沒有」、然後被取代。現在不寫穿、不取代；同一時間別人放進來的也不覆寫（`RENAME_EXCL` 的 `EEXIST`）。
+- `store-source` 以 descriptor 開檔（`O_NONBLOCK`），`fstat` 確認是普通檔。目錄與 FIFO 先前走 `Data(contentsOf:)`：目錄是一個看不出原因的「讀不到」，FIFO 會讓呼叫卡住等一個寫入者；現在兩者都具名拒絕，開檔不卡住。
+- `ZoteroStorageFile.read`（整份讀進 `Data`）換成 `openVerified`：同樣的 `O_NOFOLLOW`、`fstat`、`F_GETPATH` 判斷，交回停在開頭的 descriptor 讓呼叫端逐塊讀。
+
+`copy-zotero-attachments` 的讀取次數：計畫一遍（算 digest），複製兩遍（`storeSource(contentsOf:expectedDigest:)` 先驗 digest 與計畫相同、再逐塊複製並再算一次）。先前是計畫一遍、複製一遍但整份在記憶體裡。多讀一遍換到的是記憶體與檔案大小無關；三遍都從 `openVerified` 交回的 descriptor 讀。
+
+### 3. 既有 blob 的比對
+
+`LibraryStore.checkStoredBlob(digest:expectedBytes:)`：位置上是普通檔就比大小（不同就不讀、直接判不符），相同再逐塊算 digest。結果是封閉的五種：`absent`、`matches`、`mismatch(bytes:digest:)`、`notRegularFile`、`unreadable`。不改任何東西。
+
+`copy-zotero-attachments` 在計畫時（乾跑也一樣）對三種「位元組已在 `sources/`」的情形比對：
+
+- 已連過、index 有條目（先前直接算「已連過」）；
+- 已連過、index 沒有條目（先前直接「補記」取得記錄）；
+- **新連結遇到同一個 digest 已有一份**（別筆 work 或 `store-source` 存過）。
+
+第三種不在裁決的字面（「補存時」「已連過」）裡：同一個風險、同一個比對，不比的話會把一份已知是壞的存檔連到 work 上、再替它記一條取得記錄。所以一併比。
+
+不符的列在新的報告欄 `storedBlobMismatch`（`ZoteroAttachmentCopyReport.StoredBlobMismatch`：Zotero 那一份的 item、存檔的實際大小、存檔內容的 digest——大小不同時是 nil、是否已連在 work 上）。處置：**不覆寫**那一份、不補記、不新連。CLI 印一段「sources/ 已有這個 digest 的存檔，但內容與 Zotero 原檔不符」，逐檔列 citekey、路徑、已連／要新連、兩邊的大小與 digest，並說「把 sources/ 裡那一份移走後重跑，會以 Zotero 原檔補存」。`--apply` 遇到時非零結束（收容不是吞掉，與 `writeFailed`、`restoreFailed` 同一條）；乾跑只列出。判不出來的（位置上是目錄、讀不到）沿用 `localCopyUnverifiable` 具名略過。
+
+`copy-zotero-attachments` 只有 CLI 面（`mcp-cli-parity` 的 CLI-only 表），這一欄因此只在 CLI 出現；MCP 的單檔對應 `akashic_store_source` 同批加了同一個上限，回應鍵不變。
+
+## 「略過並具名」與 `lossless-intake` 有界拒絕的五條
+
+那一節（#519）的第 1 條是「整批，不是逐筆略過」。`store-source` 一次一個檔，整個呼叫拒絕就是整批，五條照舊成立。`copy-zotero-attachments` 換成**逐檔**：超過的那個檔略過，其餘照跑。
+
+為什麼仍不是靜默丟棄：第 1 條的理由是「部分寫入會讓『哪些進去了』需要讀報告才知道」，而 `copy-zotero-attachments` 從 #606 起就是逐檔具名略過（檔案不在、不是普通檔、0 byte），它的報告本來就是唯一說得出哪些進去了的地方，乾跑逐檔過目後才 `--apply`。超過上限是同一類「這個檔不能收」；整批拒絕會讓一個大附件擋住其餘全部，換到的資訊量是零。其餘四條都在：零寫入（大小以 stat 判斷，連讀都不讀）、具名（citekey、路徑、實際大小、上限，乾跑就印）、不截斷、上限有量測出處。來源原封不動留在 Zotero。
+
+這個差異寫進了 `lossless-intake.md` 的有界拒絕一節（「第二個實例」），並明寫只及於本來就逐檔具名略過的批次入口，不得類推。
+
+## 規則與文件
+
+- `zero-instance-guards`：第 72 列（整合時與 #689 的第 71 列相撞而順延；表頭 71 → 72）、量測段、「各列共通的東西」的第 72 列。
+- `lossless-intake`：有界拒絕一節加「第二個實例」。
+- `mcp-cli-parity`：`akashic_store_source` 列與 CLI-only 表的 `copy-zotero-attachments` 列各加「#703 重新確認，裁決不變、契約有改」。
+- `two-kinds-of-edits`：`copy-zotero-attachments` 列補一句（比對是決定論式的，種類不變）。
+- `docs/store-format.md`：`sources/` 一節加上限與逐塊寫入；`copy-zotero-attachments` 那一條加 #703。
+- `plugin/CHANGELOG.md`：`akashic_store_source` 的新拒絕（回應形狀不變）。
+- MCP `akashic_store_source` 的描述加一句上限（64 bytes）；`tools/list` 實測 50,297 bytes（預算 52,000）。
+
+## 測試
+
+新增 `SourceIntakeStreamingTests`（14 支）、`StoreSourceSizeCapCLITests`（1 支）；`ZoteroStorageFileTests` 的讀取測試改經 `openVerified`，加 3 支上限；`ZoteroAttachmentCopyTests` 加 6 支；`StoreSourceEntryPointTests` 加 3 支；`CopyZoteroAttachmentsCLITests` 加 2 支。超過真上限的情形用 APFS 的 sparse 檔（`truncate(atOffset:)`，不佔磁碟；大小以 stat 判斷，測試同時斷言 descriptor 一個位元組都沒讀）；其餘用注入的小上限。
+
+全套（`swift test --build-system native`）：4,363 支，1 支跳過（`MigrateProvenanceCLITests` 既有的權限條件），1 支失敗——`SanitizationBoundaryTests.testErrorTextWorkIsLinearInTheInput` 的計時比值 8.44 超過 8.0，當時機器的 load average 約 100（三個 worktree 同時跑測試）；單獨重跑通過（2.3 秒）。與本輪無關的程式碼。守衛（`.githooks/run-guards.sh`）rc=0。
+
+## 負對照（反向編輯、`cmp` 對照備份確認還原）
+
+| 反向編輯 | 紅的測試 |
+|---|---|
+| `storeSource(chunks:)` 拿掉讀取前的大小判斷、`pump` 拿掉讀到超過就停 | `SourceIntakeStreamingTests` 4 支（真上限的 sparse 檔整份存進去、注入上限的兩支、讀的時候長大的那支） |
+| `ZoteroStorageFile` 的 `locate` 與 `openVerified` 拿掉上限 | `ZoteroStorageFileTests` 3 支 |
+| `pump` 一次要 `Int.max`（改回整份讀） | `testDigestAndCopyNeverAskForMoreThanOneChunk` |
+| `checkStoredBlob` 一律回 `matches` | `testCheckStoredBlob…`、`ZoteroAttachmentCopyTests` 4 支比對、CLI 的截短 blob 那支 |
+
+第二格拿掉 `ZoteroStorageFile` 的上限時，`copy-zotero-attachments` 的兩支上限測試仍綠：`pump` 讀到超過上限就停，同一個檔照樣以大小具名略過。那是設計上的第二道，不是測試漏看；兩道各自有紅的負對照。
+
+## 誠實邊界
+
+- **上限只約束寫入**：既有的存檔不因此變成不合法，`checkStoredBlob` 對它們不設上限（逐塊，記憶體仍與大小無關）。
+- **逐塊只由讀取迴圈證明**：`testDigestAndCopyNeverAskForMoreThanOneChunk` 證的是經過 `pump` 的讀取每次只要一塊。所有讀 handle 的路徑都經 `pump`（`contentDigest(reading:)`、`storeSource(contentsOf:)`），但一個日後新加、自己 `readToEnd()` 的呼叫端不會讓任何測試紅。沒有量測記憶體用量的測試（會不穩定）。
+- **比對在計畫時做**：計畫到實跑之間，`sources/` 裡那一份再被換掉看不到（沒有 store 層的鎖），與 #606 既有的時間窗同一類。
+- **`store-source` 讀兩遍**：兩遍之間檔案變了，拒絕（`在讀取期間內容變了`），不會存下一份與 digest 不符的內容；但也就要人重跑。
+- **不符的 blob 沒有工具面可以移除**：`sources/` 沒有「移除一筆存檔」的面（與 #544 同族），訊息請人手動移走那一份（它不進 git）。
+- **`store-source` 碰到既有 blob 仍不比對**：裁決的第三件只及於 `copy-zotero-attachments`。`store-source` 重存一份位址上已有東西的內容時，照舊回 `bytesWritten: false`、不覆寫，不檢查那一份對不對。
 
 ---
 
@@ -123,9 +298,113 @@
 
 ## 誠實邊界
 
-- 保證的是放行的間隔。放行到封包送出之間還有 client 的開銷（實測 0–5 ms），那一段不受節流控制，由 1.05 秒與 1 秒之間的 50 ms 餘裕吸收。
+- 保證的是放行的間隔（1.049 秒）。放行到封包送出之間還有 client 的開銷（實測 0–5 ms，負載重時更多），那一段不受節流控制。對 1 秒的名目值有 49 ms 餘裕，對 spec 的 50 ms 容許（也就是測試的 0.95 秒）有約 99 ms。（這一句先前寫「由 1.05 秒與 1 秒之間的 50 ms 餘裕吸收」，與測試的 0.95 秒門檻對不上，R1 verify 更正。）
 - 舊 binary 寫回狀態檔時會丟掉 `lastReleasedAt`（JSON 只寫它認得的欄位），新舊 binary 同時在跑的那段時間，間隔回到只由預約保證。
 - 沒有改 `Task.sleep` 的容許誤差。縮小晚醒只能讓間隔少縮一點，負載重時仍然會縮，所以改在鎖內比對。
+
+## R1 verify 修正（2026-09-30）
+
+六席（requirements、logic、security、regression、devil's advocate、Codex）。與本 issue 有關的一個 LOW（logic 席），DA 席另以真的 `S2FileThrottle` 壓測確認；Codex 與 security 席沒有發現。
+
+**放行時推 `nextAllowedAt` 的代價先前沒寫。** `release()` 把 `nextAllowedAt` 推到至少這一刻加 1.05 秒，之後的預約從實際放行算起，於是單一呼叫者連續請求時，每個間隔都多付前一次的晚醒量，不再被下一個預約吸收。實測：
+
+- logic 席（同一份 `S2Throttle.swift` 的新舊版，單一程序連續 8 次、每次間隔 250 ms 模擬 HTTP 往返，機器 load 約 6）：舊版平均放行間隔 1.056 秒，新版 1.101 秒。
+- DA 席（64 個程序同時各 1 次）：63 個間隔共 69.4 秒，平均 1.10 秒。
+
+約慢 5%；睡得越久晚醒越多，重負載下會到 10% 以上。`author-search --limit N` 這類連續請求因此多等 N×50–130 ms。
+
+**接受它的理由**：額度是 Semantic Scholar 的每秒 1 次，放得太早的後果是 429 與封鎖期（整批請求停下來），放得太晚只是延遲。只保證間隔、不推 `nextAllowedAt` 也做得到——`lastReleasedAt` 的比對本身就擋住太近的放行——但那樣下一個呼叫者的時段只由預約決定，前一個晚醒時它照推理會落在「離上一次放行不到 1.05 秒」的地方、醒來之後再睡一次（這一點沒有量：上面那張表「180 次放行裡 88 次多等了一次」是有推移時的數字）。這裡選擇讓預約本身就跟著實際放行走，慢的方向是安全的一側。要改回來的條件是：出現吞吐量真的不夠用的流程（例如一次要查上百個作者），那時量一次再決定。
+
+這一段也寫進 `S2FileThrottle.release()` 的 doc comment。
+
+**餘裕的說法同輪更正**（見上方〈誠實邊界〉第一條）。DA 席另外壓了三種情境：4 個程序×6 次、18 核機器加 36 個佔用程序、64 個程序同時各 1 次（佇列深度超過 57，觸發 `reserveSlot` 的 60 秒過期重置），最小放行間隔 1.051–1.052 秒，沒有飢餓。
+
+---
+
+# 2026-09-30 import-zotero 的 residualFields 說的是「讀到的」（#704）
+
+`residualFields` 的計數發生在讀進每一個 Zotero 條目時，不論這一趟有沒有寫（沒變動、被多筆宣稱而略過、寫入失敗的條目都算）。但它的說明寫的是寫入的事：MCP 描述是「未映射欄位→次數」，CLI 印「已以原名入庫」，`docs/store-format.md` 還停在 #206 之前的說法（「不入庫」、`dropped fields`）。對寫入失敗的那一筆，「入庫」不成立。
+
+使用者 2026-09-30 裁決 (a)：計數照舊，說明改成「這次讀到的條目」。沒有變動的條目，這些欄位本來就在 store 裡，照算不會誤導；只計寫入成功的條目（b）會連沒變動的一起掉出去。
+
+## 改了什麼
+
+- MCP `akashic_import_zotero` 描述：`residualFields（這次讀到的條目中未映射的欄位→條目數）`。
+- CLI：`residual fields（這次讀到的條目中無 canonical 對照的欄位；寫入的條目以原名收進 fields）`。
+- `ZoteroImporter.Report.residualFields` 的 doc comment 第一行不再說「被捨棄」（#206 之後就不成立）。
+- `docs/store-format.md` §2.5 那一段改成現況：未映射欄位以正規化後的原名收進 `fields`，報告欄位是 `residualFields`。
+
+計數、鍵名、回應形狀都不變，所以沒有新測試；既有的 `ZoteroImportTests`、`ImportZoteroReportSurfaceTests` 與 tools/list 預算測試照跑。
+
+## R1 verify 之後（2026-09-30）
+
+R1 ensemble 沒有 HIGH、MEDIUM；四則 LOW，這一輪修三則：
+
+- `ZoteroMapping.residualFields(of:)` 的 doc comment 還寫「以原名收了什麼」，那是這次刻意改掉的說法——改成「這個條目帶了哪些沒有對照的欄位」，並寫明它不回答「收進去了沒有」。
+- 只命中附加來源的條目不動書目欄位，它的未映射欄位被計數卻永遠不會進任何 entry；報告的 doc comment 與 `docs/store-format.md` §2.5 補一句。
+- CLI 的 `residual fields` 那一行把 Zotero 欄位名原樣印到終端，同函式的 `fields removed by pull` 那一行與 MCP 面都有消毒；改成同樣經 `displaySafe(…, max: 100)`。
+
+沒有加測試釘措辭（R1 INFO 第 29 則提過）：這一輪改的都是說明文字與一處顯示消毒，計數不變。
+
+---
+
+# 2026-09-30 pre-push 改跑被推送的工作樹自己的 hook（#697）
+
+`core.hooksPath` 設成共用 checkout 的絕對路徑時，從另一個 git worktree 推送，git 在那個 worktree 的根目錄執行 hook，hook 檔卻取自共用 checkout。共用 checkout 可以落後被推送的程式碼很多個 commit，於是舊的 `run-guards.sh` 檢查新的程式碼：
+
+- 假失敗：2026-09-29 推送 #664 時，舊 hook 呼叫 #629 已刪除的 `plugin/tests/rule-coverage.sh`，全套測試跑完之後才在守衛階段失敗。
+- 假通過：被推送的程式碼新增的守衛（例如 #664 的 `network-confinement`），舊 hook 不知道它存在，就不會跑。
+
+## 改了什麼
+
+- `.githooks/pre-push` 開頭比對 hook 檔所在的目錄與工作樹的 `.githooks`（兩者都取實體路徑，`pwd -P`）。不同、而工作樹有自己的 `.githooks/pre-push` 時，以 `exec` 改跑那一份；被改跑的那一份進來時兩者相同，不會再轉。
+- 這一段放在讀 stdin 之前，被改跑的 hook 接手同一份 ref 清單（#434／#530 的早退判斷讀的就是它）。
+- 工作樹沒有 `.githooks/pre-push` 時照常往下跑，stderr 說這次用的是別處的 hook。
+- README〈CI〉的安裝說明補一句：`core.hooksPath` 用相對路徑 `.githooks`，git 會以各 worktree 的根目錄解析它。
+- CLAUDE.md 的 hooksPath 三值分析補一段 2026-09-30 補記（上面三值寫於 2026-08，本機已沒有「指向主 repo」這一值）。
+
+## 生效的前提
+
+hook 是從 `core.hooksPath` 指的那個檔開始執行的。設定是絕對路徑時，改跑這一段要等**共用 checkout 的那一份** hook 也含有它才會發生。設定是相對路徑 `.githooks` 時，git 以各 worktree 的根目錄解析它，這個問題本來就不會發生；這一段是設定是絕對路徑時的保險。
+
+使用者 2026-09-30 裁決把這台機器的 `core.hooksPath` 改成相對路徑（先前是共用 checkout 的絕對路徑），同日已改。相對路徑的代價寫進 README：工作樹裡沒有 `.githooks/pre-push`（例如 checkout 了它存在之前的 commit）時，git 找不到 hook 就什麼都不跑、也不出聲。
+
+## 測試與負控
+
+`PrePushHookTests.testHookRunsTheWorktreesOwnHookWhenInvokedFromElsewhere` 用真 hook 的複本扮共用 checkout 那一份，工作樹那一份用 stub（記下參數、stdin、被呼叫次數）或真 hook 的複本。hook 以兩個參數（remote 名稱、URL）呼叫，與 git 相同：
+
+1. 工作樹的 hook 失敗（42）→ 結束碼是它的、它收到同一份 stdin 與兩個參數、共用那份沒有呼叫 swift。
+2. 工作樹的 hook 通過（0）→ 它恰好跑一次、共用那份沒有呼叫 swift、沒有警告。**`exec` 與一般呼叫只有這一格分得開**：一般呼叫在第 1 格也會因 `set -e` 把 42 傳出來，而在這一格會讓共用那份在 stdin 已被讀走之後接著跑完整個 gate（R1 verify logic 與 devil's advocate 實測）。
+3. 工作樹沒有 `.githooks` → 照常往下跑（swift build、swift test 各一次），stderr 帶警告。
+4. 工作樹有 `.githooks/` 但沒有 `pre-push` → 同 3。
+5. 工作樹的 `.githooks` 是指回同一個目錄的 symlink → 不改跑、不印任何 #697 的訊息。
+6. 工作樹放的是真 hook 的複本 → 改跑恰好一次，gate 恰好跑一次（被改跑的那份不再轉）。
+7. 設了 CDPATH，而 CDPATH 裡另有一個 `.githooks` → 仍改跑工作樹那一份，CDPATH 裡的 hook 沒有被執行。
+
+hook 在 R1 之後另改兩處：比對之前先 `unset CDPATH`（設了 CDPATH 時 `cd` 會把目的目錄印到 stdout，`$(...)` 收到兩行，改跑靜默失效）；改跑用 `/bin/bash`，與本檔 shebang 相同（先前是 PATH 上的 `bash`）。
+
+負控（每次以備份還原、`cmp` 確認；每一次都先確認輸出有 `Executed 1 test` 那一行再讀失敗數）：
+
+| 改動 | 結果 |
+|---|---|
+| a. 只拿掉 `exec` 這個字（改成一般呼叫） | 第 2 格紅（swift 被呼叫、有警告）、第 6 格紅（gate 跑了兩次） |
+| b. 只把 `exec` 那一行換成 `:`（訊息照印、不改跑） | 第 1 格紅（結束碼、stdin、參數、swift）、第 2 格紅、第 7 格紅；第 6 格不紅——訊息在 `exec` 之前印，gate 也恰好跑一次 |
+| c. 改跑之前先讀掉 stdin | 第 1 格紅（stub 收到空字串） |
+| d. 兩邊的 `pwd -P` 都改成 `pwd` | 第 5 格紅（symlink 被當成另一個目錄而改跑） |
+| e. `exec` 那一行拿掉 `"$@"` | 第 1 格紅（參數沒有轉交） |
+| f. 拿掉 `[ -f "$hook_tree_dir/pre-push" ]` | 第 4 格紅（`exec` 一個不存在的檔） |
+| g. 拿掉 `unset CDPATH` | 第 7 格紅（改跑落到 CDPATH 裡的那一份） |
+
+R1 報告的負控表第一列寫「拿掉 `exec` → 第 1 格紅 3 項」，量的其實是 b；只拿掉 `exec` 一字時那三格都不紅（R1 verify 第 2、4 則）。上表 a 是改正後的量測。
+
+d 第一次跑是綠的：那一次緊接在停掉一個卡住的舊負控 runner 之後，最可能是舊 runner 的 EXIT trap 在新的一次執行中途把 hook 還原了；原因沒有查明。單獨重跑一次是紅（第 5 格，XCTAssertFalse：印了改跑訊息）。另一個形狀——只把 `hook_tree_dir` 改成 `pwd`、`hook_self_dir` 仍是 `pwd -P`——在第 5 格會無限 `exec`，測試卡住而不是失敗，所以不當成負控；它說明兩邊都要取實體路徑。
+
+## 誠實邊界
+
+- 改跑的是**工作樹**的 hook，不是被推送的 commit 的 hook。工作樹有未 commit 的修改時兩者不同；這與 hook 一直以來檢查工作樹（`swift build`、`swift test` 都讀工作樹）的語意一致，本次不改。
+- 同一個絕對路徑出現在公開文件裡的隱私面由 #693 處理，本次不動。
+- 信任錨點移到被推送的樹本身：工作樹的 `.githooks/pre-push` 可以自我核准（R1 security 第 34 則）。這與相對路徑的 `core.hooksPath` 相同，而 pre-push 本來就只是本機的品質閘，不是安全邊界。
+- 比對依賴 cwd 是工作樹根目錄：git 呼叫 hook 時成立；手動從子目錄執行時會對「其實就是工作樹自己的那一份」印出「工作樹沒有 .githooks/pre-push」的警告（R1 第 27、42 則），不影響結果。
 
 ---
 
@@ -135,7 +414,7 @@ README 的一段 Python 範例（`booktitle` 容器的觸發條件量測）寫�
 
 ## 改了什麼
 
-量法（排除 `repos/`；`.build` 與封存目錄不是 tracked 檔，量不到）：
+量法（排除 `repos/`——submodule 是別的 repo；`.build` 不是 tracked 檔。封存目錄 `openspec/changes/archive/` **是** tracked 的、在量測範圍內，0 命中；R1 verify 更正先前「封存目錄不是 tracked 檔」的說法）：
 
 ```bash
 git grep -nE '/Users/[A-Za-z]|/home/[a-z]' -- . ':!repos/'
@@ -146,13 +425,22 @@ git grep -nE '/Users/[A-Za-z]|/home/[a-z]' -- . ':!repos/'
 | 檔 | 處置 |
 |---|---|
 | `README.md`、`.claude/rules/entity-backlink-completeness.md` 的同一段量測腳本 | 改成 `os.path.expanduser('~/.akashic/entities')`；改後以唯讀方式對 live store 跑過一次，輸出與原意相同（`12 3`） |
-| `CLAUDE.md` 兩處（2026-08-23 量到的 `core.hooksPath` 值） | 改成 `~/Developer/Akashic-Library/.githooks`，量測值不變、只拿掉使用者名稱 |
+| `CLAUDE.md` 兩處（2026-08-23 量到的 `core.hooksPath` 值） | 改成 `~/Developer/Akashic-Library/.githooks`，只拿掉使用者名稱。git 印的是絕對路徑，所以這已不是逐字的量測輸出（R1 verify 更正先前「量測值不變」；第一處補了一句說明） |
 | `docs/specs/2026-07-21-akashic-library-phase1-design.md` 的佈局圖 | 同上改成 `~/…`（箭頭順帶與下面幾行對齊） |
 | `docs/skill-evals/akashic-bootstrap-workspace/` 五個 `outputs/actions.md` | skill 評測當時的輸出紀錄。只把 `/Users/<名字>/` 換成 `~/`，其餘一字不動 |
 | `LiteralCensus.swift` 的 doc comment、`LiteralCensusTests`（`/home` 底下的虛構家目錄 `ann`） | 保留：測試 `tilde` 比到路徑邊界的虛構 fixture |
 | `SanitizationBoundaryTests`（虛構家目錄 `someone`）、`ReferenceWriteContractTests`（虛構家目錄 `x` 底下的 `file://` URL）、三個 S2 測試檔（虛構家目錄 `tester`） | 保留：虛構的 fixture 路徑，不是任何人的家目錄 |
 
 修後命中只剩上表「保留」的 7 個檔。`changelog/` 沒有命中——本檔描述那幾個 fixture 時刻意不寫出完整路徑，否則它自己會成為第 8 個命中。
+
+## R1 verify 修正（2026-09-30）
+
+六席（requirements、logic、security、regression、devil's advocate、Codex）。與本 issue 有關的兩個 LOW：
+
+- **封存目錄是 tracked 的**（requirements、logic、DA 三席）。`git ls-files` 列得到 `openspec/changes/archive/` 底下 152 個檔，上面的 `git grep` 也掃了它們（0 命中）。結論不變，說明改成「在範圍內、0 命中」。
+- **量測範例對空目錄安靜地印 `0 0`**（logic 席）。`README.md` 與 `.claude/rules/entity-backlink-completeness.md` 的同一段腳本：store 不在 `~/.akashic`（設了 `AKASHIC_HOME`、或換了機器）時 glob 回空，印出的 `0 0` 讀起來是「觸發條件未達」。現在先讀 `AKASHIC_HOME`（沒設才用 `~/.akashic`），glob 為空時以非零結束並說「沒量到，不是 0」。改後唯讀跑 live store 仍是 `12 3`；指向不存在的目錄時 rc=1。
+- `CLAUDE.md` 的 `core.hooksPath` 值不再是逐字的 git 輸出（logic、regression 兩席），第一處補了一句說明，本檔的表同步更正。`docs/skill-evals/` 的 `actions.md` 也已不是逐字的執行紀錄，上表原本就寫明「只把 `/Users/<名字>/` 換成 `~/`」。
+- 不修：security 席提到沒有守衛防止日後又貼進一條絕對路徑、`docs/skill-evals` 的 fixture 帶第三方學術 email、git 歷史仍含舊路徑。三者都不在 #688 的範圍，issue 也沒有要求改寫歷史。
 
 ---
 
@@ -171,7 +459,7 @@ git grep -nE '/Users/[A-Za-z]|/home/[a-z]' -- . ':!repos/'
 
 守衛算有負控，是某支這樣的 harness 在自己的 source 或 `<PascalCase>Data.swift` 裡提到它（`"<名>"` 字面或 `akashic-guards <名>`；帶生成標記的資料檔只認 `guardRel:`，同先前）。輸出多一段逐守衛的對應表（`` `守衛` ← harness ``），讓漏掉的那條看得見。
 
-第 4 條先前只要求出現 `Process()` 與 `akashic-guards` 兩個字串，本檔自己的程式碼就滿足它、`measured-claims-audit`（它的 `akashic-guards` 只在目錄路徑裡）也滿足，兩者都被當成 harness。改成上面的形狀後，會跑的 harness 是 7 支：`audit-guards-mutations`、`decision-matrix-mutations`、`network-confinement-mutations`、`oracle-precondition-control`、`plugin-roots-mutations`、`rule-prose-guards-mutations`、`trigger-coverage-mutations`。
+第 4 條先前只要求出現 `Process()` 與 `akashic-guards` 兩個字串，本檔自己的程式碼就滿足它、`measured-claims-audit`（它的 `akashic-guards` 只在目錄路徑裡）也滿足，兩者都被當成 harness。改成上面的形狀後，會跑的 harness 是 8 支：`audit-guards-mutations`、`decision-matrix-mutations`、`network-confinement-mutations`、`official-validate-mutations`、`oracle-precondition-control`、`plugin-roots-mutations`、`rule-prose-guards-mutations`、`trigger-coverage-mutations`。（這一句先前寫 7 支、少了同一輪下面才新增的 `official-validate-mutations`，R1 verify 指出後更正。）
 
 **「實際在跑」也認命令替換。** `plugin_roots=$(.build/debug/akashic-guards plugin-roots)` 先前不在名單裡；現在在，涵蓋它的是 `plugin-roots-mutations`。
 
@@ -200,6 +488,399 @@ git grep -nE '/Users/[A-Za-z]|/home/[a-z]' -- . ':!repos/'
 - 在暫存目錄以 `swiftc` 各編一支拿掉一件判準的守衛（不要求分派、不認命令替換、harness 不限於 `run-guards.sh` 裡跑的），每一支只讓它對應的那一格回到 rc=0，其餘三格仍是 rc=1。
 - `official-validate-mutations` 同樣以 `swiftc` 編三支弄壞的 `official-validate`（不檢查允許清單過期、所有 warning 都放行、忽略 error），harness 各自在對應的格紅。
 - 受保護清單多 `OfficialValidateMutations.swift`，棘輪以 `protected-ratchet --accept` 更新（60 條）。
+
+## R1 verify 修正（2026-09-30）
+
+六席（requirements、logic、security、regression、devil's advocate、Codex）。與本 issue 有關的有四個 MEDIUM、七個 LOW。
+
+### 判準改成「宣告＋受測對象」
+
+上面寫的判準是「某支 harness 的 source 或資料檔**提到**守衛名」。R1 verify 在副本裡重現兩個假綠：
+
+- 刪掉 `TriggerCoverageMutations.swift`、`TriggerCoverageMutationsData.swift`、`main.swift` 的分派與 `run-guards.sh` 那一行，仍印「無缺口」。`plugin-roots-mutations` 為了驗 plugin 根而跑 `trigger-coverage`，被算成它的負控。`plugin-roots` 同樣被 `rule-prose-guards-mutations`（只為了取根目錄清單而跑它）抵免。#689 的 Expected 是「刪掉某支守衛的 mutations 檔時，本守衛要失敗」，這對有第二個順帶提及者的守衛不成立。
+- `TriggerCoverageMutationsData.swift` 的檔頭是「本檔曾由腳本生成」，對不上「本檔由腳本生成」的標記，整檔走一般分支，於是它注入 runner 的 `.build/debug/akashic-guards plugin-store-format-parity` 被讀成 `trigger-coverage-mutations` 驗了那支守衛。把 `AuditGuardsMutationsData.swift` 裡那支守衛的六格改名後仍印「無缺口」。
+
+現在守衛有負控，要某支 harness **宣告**它、而且它的 source 文字裡有**執行它的寫法**（受測對象）。這是文字層的判定，認的是寫法、不是 harness 執行時真的跑了什麼（R2 verify 更正：這一句先前寫「以它為受測對象」，讀起來像驗了執行；見文末〈R2 verify 修正〉的誠實邊界）：
+
+- **宣告**：命名慣例 `<g>-mutations` 宣告 `<g>`；另外在 harness 的 source 寫一行從行首開始的 `// negative-control-for: <g>, <g>`。`audit-guards-mutations`（十支）、`decision-matrix-mutations`（`decision-matrix-drift`）、`oracle-precondition-control`（`audit-guards-mutations`）、`plugin-roots-mutations`（`marketplace-consistency`）各加了這一行。宣告的名字不在 `run-guards.sh` 裡跑是缺口。
+- **受測對象**：harness 自己 source 裡的 argv 陣列字面（第一個元素是守衛名，或 `[BIN, "<g>", …]`），以及資料檔的 `guardRel:`、`guardArgv:` 欄位。資料檔的注入內容（`a:`／`b:`／`old:`／`new:`／`expect:`）不算。「本檔由腳本生成」的標記不再用。
+- 宣告了卻沒有以它為受測對象，宣告是空的，也是缺口。
+
+`plugin-roots-mutations` 另外跑 `trigger-coverage`、`protected-ratchet`、`rule-coverage`，驗的是 plugin 根看不看得見，不宣告這三支；它們各有自己的 harness。改完之後的對應表，每支守衛只剩宣告它的那一支 harness（例如 `trigger-coverage ← trigger-coverage-mutations`、`plugin-store-format-parity ← audit-guards-mutations`）。
+
+### `run-guards.sh` 裡認不出的寫法要出聲
+
+「實際在跑」的抽取只認行首與 `$(`。`if ! …; then`、`a && …`、`timeout 60 …` 照樣會執行，卻不在名單裡、也就不被要求負控（logic、security 兩席實測）。現在剝註解後每一處 `.build/debug/akashic-guards <子命令>` 都要被抽取認得，認不得的逐處列出、rc=1。方向是誤報，看得見。
+
+### official-validate-mutations
+
+- 「PATH 上沒有 claude」那一格原本把 PATH 設成 `/usr/bin:/bin`，在那兩處裝了 claude 的機器上會被判無效、整支 harness rc=1（Codex、regression 兩席）。現在每一格的 PATH 只有這一格自己造的 bin 目錄；假 `claude` 用的 `/bin/sh`、`/bin/cat`、`/bin/pwd` 都寫絕對路徑。
+- 假 `claude` 先前不看引數，把守衛的引數改成 `["plugin","validate","/nonexistent"]` 仍 8/8。現在它只在收到 `plugin validate --json <repo 根>` 時才印報告，否則 exit 2、印一句不是 JSON 的話。
+- 報告的 `contents[]` 先前每一格都是空的，守衛只讀 manifest 也全綠。加一格「`contents[]` 裡有一條 error」。
+- 腳本不再把路徑內插進單引號，改以 `${0%/*}` 找旁邊的報告。
+- 結尾「2 格須綠」改成由格子現算。
+
+### 負對照
+
+- `AuditGuardsMutationsData.swift` 為 `migrated-guard-control` 加 7 格：刪掉 `trigger-coverage` 專屬的負控（四處）、刪掉 `plugin-roots` 專屬的負控（三處）、讓 `trigger-coverage-mutations` 宣告只在資料檔注入內容裡出現的守衛、宣告一支不在 runner 裡跑的守衛、負控的 source 不指向 `.build/debug/akashic-guards`、負控的 source 不建 `Process`、runner 用 `if ! …; then` 呼叫守衛。68/68。
+- 反向編輯（在暫存目錄複製 `Sources/akashic-guards/`、改一處、以 `swiftc` 編成另一支 binary，工作樹不動）：不看宣告只看受測對象、資料檔的一般提及也算受測對象、認不出的寫法不報、不檢查 binary 路徑、不檢查 `Process`、宣告不在 runner 裡的守衛時略過。六個 mutant 各自只讓它對應的那一格回到 rc=0。
+- `official-validate` 的三個 mutant：丟掉 `--json`、指向不存在的路徑（兩者都讓 9 格裡 6 格失敗）、只讀 manifest（`contents[]` 那一格回到 rc=0）。
+
+### 不修的
+
+- `main.swift` 若寫成 `case "a", "b":`，`isDispatched` 會判成沒有分派。方向是誤報（要求負控，看得見），`swiftGuards()` 用的也是同一條，不在這次改。
+- 誠實邊界不變：它驗的是「有一支會跑的 harness 宣告並執行它」，不是「那支 harness 有效」。受測對象的判定是文字層的，source 裡一個第一個元素恰好是守衛名、卻不是 argv 的陣列字面也會被當成受測對象；宣告這道閘在它前面。（R2 verify 更正：「宣告並執行它」說過頭，應是「宣告它、source 裡有執行它的寫法」，見下節。）
+
+## R2 verify 修正（2026-09-30）
+
+六席。與本 issue 有關的：Codex 一個 MEDIUM（雙空格、TAB 的呼叫兩個檢查都看不到）、DA 一個 MEDIUM（「宣告＋受測對象」只是文字層）、另有五個 LOW。逐條處置、mutant 與結果見 `changelog/2026-09-30-guard-audit-r2-fixes.md`；這裡只記判準改了什麼與誠實邊界。
+
+- **抽取的分隔是任意個空白或 TAB**；「認不出」的偵測改成獨立找 `.build/debug/akashic-guards` 的每一處出現（只找路徑），每一處都要落在被抽取認得的呼叫裡，例外只有 `[ ! -x … ]` 存在檢查與整行只有一個 `echo "…"`（引號裡沒有 `$` 與反引號）。R1 的偵測與抽取共用同一條只認一個空格的 regex，兩個檢查共用一個失敗條件。
+- **賦給變數的 argv 陣列字面**（`let consistency = ["marketplace-consistency"]`）要那個變數在同一檔出現在執行的位置（`guardArgv: x`、`arguments = x`、`exec(x`）才算受測對象。
+- **「自己就是負控」的豁免**只給出現在對應表裡、以某支它宣告的守衛為受測對象的 harness，不再只看四個文字條件。
+
+### 誠實邊界（R2 起）
+
+本守衛認的是 **source 文字裡的執行寫法**，不是 harness 執行時實際跑了哪些守衛。DA 席在真實 harness 上做出四個掏空的形狀，現況：
+
+1. case 表重構後只剩變數宣告（七處 `guardArgv: consistency` 全換掉、`let consistency = [...]` 留著）——R2 起擋下。
+2. 在別的 harness 加 `// negative-control-for: <g>` 與一行死碼：`let _dead = ["<g>"]` 的形狀 R2 起擋下；寫成直接執行的字面（`_ = exec([BIN, "<g>"])`）放在沒人呼叫的函式裡**仍然通過**。
+3. `main.swift` 把 `case "<g>-mutations":` 的分派改成 `exit(0)`——**仍然通過**（`isDispatched` 只找 `case "…":` 字面）。
+4. 一般守衛在自己的 source 塞 `let p = Process()` 與一個含 binary 路徑的字串，被當成「自己就是負控」豁免——R2 起擋下。
+
+2 的後半與 3 要執行期的證據（每支 harness 印出它實際跑了哪些守衛、由本守衛比對），那是另一個設計，另開 issue 追蹤，不在本輪。
+
+---
+
+# 2026-09-30 寫了、但搬移後的 legacy 拷貝沒刪掉的那一筆，各寫入者統一記在成功那一側（#705）
+
+`LibraryStore.writeEntry`／`writePerson` 寫一筆既有記錄時，#631 會把舊佈局的 `entries/<citekey>.yaml`／`people/<key>.yaml` 搬進 `entities/`：先寫新檔、**之後**刪舊檔。舊檔刪不掉時新內容已經寫進去了，同一筆記錄留下兩份。#702 R1 讓這一刻改擲 `StoreIOError.legacyCopyNotRemoved`（訊息以「已寫入」開頭），但各寫入者的處置不一致：
+
+- import-zotero：同時列在成功清單（作者保留／覆寫、拿掉的欄位）與 `writeFailed`。
+- 逐筆收容寫入失敗的寫入者（resolve-people 的 apply／reject、enrich、enrich-from-zotero、library add／remove、resolve-organizations 的 CLI apply、copy-zotero-attachments、migrate-provenance）：只算失敗。開工前實測 resolve-people apply：`writeFailed 1 筆`、`本批已改寫 0 檔`，而作者位已在 `entities/` 歸戶。
+- 沒有收容的寫入者（tag／link／set-status、update-person、update-entry、resolve-venues、judge／refute、split／un-split／drop／attribute-org、import-wos、rename、rename-person、resolve-divergence、migrate-identifiers、authorize-names……）：整個操作以錯誤結束，同一批後面的記錄沒寫。resolve-venues apply 在寫完 entry 之後、寫 venue verdict 之前擲錯——作者邊升格了、verdict 沒落地。
+
+使用者 2026-09-30 裁決 (a)：這一筆記在**成功那一側**另開的欄位 `writtenWithLegacyCopy`，不算失敗、不進任何失敗清單，全部寫入者統一。
+
+## 改了什麼
+
+**機制（`AkashicStoreIO/LegacyCopyLedger.swift`）**：一個收集範圍 `LegacyCopyLedger.collecting { … }`（task-local）。`writeEntry`／`writePerson` 刪不掉搬移來源時：
+
+- 範圍內 → 記下一筆 `LegacyCopyLeft`（kind、key、id、legacyFile、detail）、照常回傳——它寫了，呼叫端照寫入成功處理（計數、清單、後續的 verdict）。
+- 範圍外 → 照舊擲 `legacyCopyNotRemoved`。預設是擲：沒有人收集的地方不會安靜吞掉它。
+
+巢狀時最內層收下；內層的 body 擲錯時它沒有報告可以放，收到的轉交外層、回傳空陣列——每一筆恰好在一個地方被報告。
+
+**範圍開在回報面，封閉列舉**：
+
+| 範圍 | 放在哪 |
+|---|---|
+| MCP 工具分派（`Server.swift` 的 `handleToolCall`） | 成功的 JSON 物件加鍵 `writtenWithLegacyCopy`（每筆 `{kind, key, written, legacyFile, detail}`，不截）；錯誤回應在訊息末附同一份人可讀報告 |
+| CLI 進入點（`AkashicCLI.main`） | 命令結束後（擲錯也是）印在輸出末尾、錯誤訊息之前 |
+| 直接印 service JSON 的 CLI 寫入命令（update-person、update-entry、tag、link、set-status、resolve-venues、enrich 的 `--json`） | 鍵進那份 JSON，stdout 仍是一份 JSON；擲錯時轉交進入點 |
+| `ZoteroImporter.run` | 新欄位 `ImportReport.writtenWithLegacyCopy`；MCP payload 只在非空時帶出、不截；CLI 印在 index rebuild 之前 |
+
+放在分派層與進入點而不是逐寫入者：新的寫入工具或命令不必記得接它。兩面的人可讀報告是同一個 `LegacyCopyLeft.reportLines`，一句描述與範圍外擲出的 `legacyCopyNotRemoved` 同一份。
+
+**其餘同步**：import-zotero 拿掉 #702 的特例（`guardedWrite` 回到單一 `catch`），CLI 那一行的標題回到「已略過續跑」；13 個會寫既有 work／person 的 MCP 工具說明加同一句（`Server.swift` 的 `legacyCopyNote`）；`mcp-cli-parity` 的 13 列各加 #705 註記、表下加一段；`plugin/CHANGELOG.md`；`ToolPayloadKeyGuardTests` 的誠實邊界補這個鍵。
+
+## 各寫入者（`writeEntry(`／`writePerson(` 的呼叫點，逐一 grep 列出）
+
+| 寫入者 | 面 | 現在怎麼報 |
+|---|---|---|
+| `setMembership` | MCP libraries add／remove、CLI library add／remove | 範圍內寫入成功（不進 `writeFailures`）；MCP 加鍵、CLI 末尾 |
+| `writeAndReindex`（setStatus／tag／link） | MCP set_status／tag／link、CLI 同名 | 寫了；rebuild 撞重複時錯誤訊息附報告（MCP）／錯誤之前印（CLI） |
+| resolvePeople 的 apply／reject（逐筆收容）、judge／refute、`UndecidedVerdicts`、split／un-split／drop／attribute-org | MCP resolve_people、CLI resolve-people | 不進 `writeFailed`／`confirmWriteFailed`／`rejectWriteFailed`；同上 |
+| enrich（逐筆收容）、enrichFromZotero（逐筆收容） | MCP enrich／enrich_from_zotero、CLI enrich（`--json` 進 JSON）、CLI enrich-from-zotero（自己的收容迴圈） | 不進 `writeFailed`／`failed`；同上 |
+| `ZoteroImporter.guardedWrite` | MCP import_zotero、CLI import-zotero | 自己的範圍：`ImportReport.writtenWithLegacyCopy`，不進 `writeFailed` |
+| `WoSImport.run` | MCP import_wos、CLI import-wos | 寫完整批；分派／進入點報 |
+| resolveVenues 的 apply／repoint／demote、`VenueEdgeRemoval` | MCP resolve_venues、CLI resolve-venues（進 JSON） | 寫完整批（先前 apply 在 venue verdict 之前中止）；同上 |
+| resolveOrganizations 的 apply、`OrgJudgedVerdicts` | MCP resolve_organizations、CLI resolve-organizations（apply 是 CLI 自己的收容迴圈） | 不進 `failed`；同上 |
+| `UpdatePerson.updatePerson` | MCP update_person、CLI update-person（進 JSON） | person 的兩份不擋 index 重建，回成功、帶鍵 |
+| `EntryUpdate` 四條腿 | MCP update_entry、CLI update-entry（進 JSON） | 同上（work：rebuild 撞重複時錯誤附報告） |
+| `ZoteroAttachmentCopy.storeOne`（逐筆收容） | CLI copy-zotero-attachments | 不進失敗清單；CLI 末尾 |
+| `renameEntry`、`renamePerson`、`DivergenceResolve`（三處）、`ProvenanceMigration`（逐筆收容）、`IdentifierMigration`、`AuthorizedNameMigration`、`BootstrapPeople` | CLI rename、rename-person、resolve-divergence、migrate-provenance、migrate-identifiers、authorize-names、bootstrap-people | CLI 末尾 |
+| `addPerson`、`createEntries`（`writeEntryExclusive`） | MCP add_person／create_entry | 新記錄、沒有 legacy 可搬——碰不到這一格 |
+| App：`AppState.mutate`、`Adjudication` 三處、`AppState.rename` | App | **不變**：沒有開範圍，照舊擲「已寫入……」。App 的單筆編輯沒有報告可以放 |
+
+## 測試與負控
+
+新測試（先紅後綠——開工前全部 RED：範圍內照樣擲錯、payload 沒有鍵、CLI stdout 不是 JSON、import-zotero 的 `writeFailed` 帶著「已寫入」）：
+
+- `LegacyCopyLedgerTests`（這一段的 7 支；下一節另加 2 支）：範圍外照舊擲；範圍結束後不殘留；範圍內 work 與 person 都記下、照常回傳、內容在 `entities/`、legacy 還在；訊息具名；巢狀時最內層收下；內層擲錯時轉交外層。
+- `ZoteroImportReportAfterWriteTests.testWriteThatLandsBeforeLegacyRemovalFailsIsReportedAsWritten` 改寫：不在 `writeFailed`，在 `writtenWithLegacyCopy`。
+- `WrittenWithLegacyCopyTests`（9 支）：回應形狀（加鍵、原樣、錯誤附記、非物件附記、消毒、import payload）；以分派的順序重演 update_person（成功回應帶鍵）、resolve_people apply（錯誤訊息 `writeFailed 0 筆`）、enrich（`本趟已落地 1 筆`、沒有 `writeFailed`）。
+- `StdioE2ETests`（真 binary，3 支）：update_person 成功回應帶鍵、tag 之後 rebuild 失敗時錯誤文字附報告、13 個工具的說明都提到這個鍵。
+- `LegacyCopyCLITests`（真 binary，3 支）與 `ZoteroReportCLITests.testImportPrintsTheLegacyCopyLeftOnTheSuccessSide`：update-person 的 stdout 仍是 JSON 且帶鍵；tag 失敗仍印報告；enrich 文字輸出末尾有報告、沒有 writeFailed；import-zotero 印在成功那一側、沒有 write failed。
+
+刪不掉的造法同 #702：legacy 檔受 git 追蹤、乾淨，所在目錄設成唯讀。以 root 執行、權限擋不住刪檔時 skip。
+
+負控（反向編輯一行 → 跑相關測試 → 從位元組備份還原、`cmp` 確認）：
+
+| # | 反向編輯 | 紅的測試 |
+|---|---|---|
+| NC1 | `removeMovedLegacy` 拿掉「範圍內記下、照常回傳」那一行（一律擲） | 14 支：`LegacyCopyLedgerTests` 5 支、`WrittenWithLegacyCopyTests` 3 支（三個寫入者的流程）、e2e 2 支、CLI 3 支、import-zotero 的 KitTests 1 支 |
+| NC2 | `ZoteroImporter.run` 不把收到的放進報告 | import-zotero 的 KitTests 與 CLI 各 1 支 |
+| NC3 | 工具分派不附（`return outcome`） | e2e 2 支（成功回應沒有鍵、錯誤文字沒有報告） |
+| NC4 | CLI 進入點不印 | CLI 2 支（tag、enrich 文字輸出）；update-person 照綠——它的鍵在 JSON 裡，不靠進入點 |
+| NC5 | 內層擲錯時不轉交外層 | `testAFailedInnerScopeHandsOffToTheOuter` 與 CLI tag 那支（`payload` 擲錯之後進入點收不到） |
+| NC6 | `importReportPayload` 不帶鍵 | `testTheImportReportPayloadCarriesIt` |
+| NC7 | `akashic_tag` 的說明拿掉那一句 | `testWriterToolDescriptionsNameWrittenWithLegacyCopy` |
+| NC8 | CLI update-person 改回直接印 service JSON | `testUpdatePersonPutsItInTheJSONItPrints`（進入點的報告接在 JSON 後面，stdout 不再是一份 JSON） |
+| NC9 | CLI import-zotero 不印報告的這一段 | `testImportPrintsTheLegacyCopyLeftOnTheSuccessSide` |
+
+九格都紅，九格都以位元組備份還原、`cmp` 相同。
+
+## 誠實邊界
+
+- **work 的兩份會讓 index 重建失敗。** 兩份共用 citekey，`LibraryIndex.rebuild` 撞 `UNIQUE constraint failed: entries.citekey`。所以會在寫入後重建 index 的工具（多數）在這種狀態下回錯誤，`writtenWithLegacyCopy` 在錯誤訊息末（MCP）或錯誤之前（CLI）；成功回應帶鍵的只有不重建、或 person 那一格（index 的 people 表對重複 key 留第一筆，#670）。這是 store 的真實狀態——刪掉 legacy 那份之前 index 重建不了、load 把這筆記錄標成無法唯一定位——不是這一筆沒寫。讓 index 容忍這種兩份並存是另一個裁決（`doctor` 對重複 citekey 刻意不重建，#35／#138），不在這次範圍。
+- **App 沒有開範圍。** 它的單筆編輯（狀態、標籤、library、關係、裁決台的三個動作、改名）照舊擲「已寫入……」的錯誤、不重讀 index。要改得先決定 App 在哪裡顯示「寫了但留下兩份」，不在這次範圍。
+- **範圍靠 task-local 傳遞。** 寫入若發生在另一個執行緒或 detached task（目前的寫入者都沒有），範圍收不到，照舊擲錯——大聲，不是靜默。
+- **MCP 回應鍵守衛看不到它**：這個鍵只在 legacy 拷貝刪不掉時出現，情境造不出來；說明的涵蓋由 `testWriterToolDescriptionsNameWrittenWithLegacyCopy` 對一份手寫的 13 個工具名單檢查，新的寫入工具要記得加進名單。
+- **tools/list 位元組**：13 句說明與 import_zotero 的「該步未寫入」讓回應從 50,233 變成 51,499 bytes（預算 52,000，#578），剩 501。
+- **同一筆多步失敗的串接沒有專屬測試。** `ZoteroImporter` 的 `writeFailed` 對同一筆第二則不同的訊息改成以「；」附加、不覆寫（見下節）；相同的訊息不重複。目前沒有 fixture 能讓同一筆在同一趟出現兩則**不同**的失敗訊息——先前會的那一格（稍早寫了、之後被 #631 拒絕）現在由前置檢查接走——所以這一行是防禦性的，反向編輯它不會讓任何測試紅。
+
+## #702 R2 verify 的 LOW（同一分支處理）
+
+#702 第二輪審查在同一段程式碼上留了九則 LOW（7、8、9、15、16、19、20、22、26），併在這裡：
+
+- **同一趟對同一筆寫兩次（15、19、20、26）**：import-zotero 的主來源、附加來源、orphan 標記可能在同一趟各寫一次同一筆。第一步寫了、legacy 刪不掉之後，第二步一定被 #631 拒絕（兩份並存），而 #702 讓那句拒絕蓋掉第一步的「已寫入」訊息——`orphanCleared` 說寫了、`writeFailed` 只說「兩份都在，拒絕寫入」。現在第一步在 `writtenWithLegacyCopy`；`guardedWrite` 在寫之前查這一趟的收集範圍（`LegacyCopyLedger.collected`），同一筆已經留下 legacy 拷貝就不再嘗試，`writeFailed` 記一則說出「這一趟稍早已寫入這一筆（見 writtenWithLegacyCopy）……這一步的改動沒有套用」；同一筆的多則訊息改成附加、不覆寫。新測試 `testASecondStepAfterALeftoverSaysTheFirstStepLanded`：legacy 文章帶 orphan 標記、Zotero 版本較新、`entries/` 唯讀——orphan 清除落地、更新沒有套用（作者沒被覆寫），`writeFailed` 以那句話開頭。
+- **legacy 檔已經不在（8）**：`removeMovedLegacy` 先前對任何刪除失敗都說「同一筆記錄現在有兩份」，包括別的程序先刪掉了的那一種。現在只有「沒有這個檔」（`NSFileNoSuchFileError`／`ENOENT`）這一種錯誤碼算成功——搬移要的終態就是它不在；權限擋住的照舊。新測試 `testALegacyFileThatIsAlreadyGoneIsNotALeftover` 也確認權限擋住的錯誤不被誤認。
+- **writePerson 那一半沒有測試（9、16）**：新增 `testOutsideAnyScopeThePersonWriteStillThrows`（範圍外擲 `legacyCopyNotRemoved`、描述以「已寫入 entities/<id>.yaml」開頭、點名 `people/<key>.yaml`、內容已落地）；work 那一格補上同樣的描述斷言。範圍內兩格原本就有。
+- **import_zotero 的說明（7、22）**：`writeFailed` 那一句加「該步未寫入」，寫了的那一筆由 `writtenWithLegacyCopy` 那一句說明（13 個工具共用）。`AkashicService.importReportCappedLists` 的註解改說「沒寫進去的那一步」，並列出 `writtenWithLegacyCopy`。
+
+負控：
+
+| # | 反向編輯 | 紅的測試 |
+|---|---|---|
+| NC10 | `guardedWrite` 的前置檢查永遠不成立 | `testASecondStepAfterALeftoverSaysTheFirstStepLanded`（訊息回到「同一筆記錄有兩份……拒絕寫入」） |
+| NC11 | 拿掉「已經不在就算成功」那一格 | `testALegacyFileThatIsAlreadyGoneIsNotALeftover` |
+| NC12 | `writePerson` 改回直接 `removeItem` | person 的兩支（範圍內、範圍外） |
+
+三格都紅，都以位元組備份還原、`cmp` 相同。
+
+守衛面跟著改的測試表（全套測試第一次跑紅的七則，都是新程式碼碰到既有守衛）：`GitSpawnHygieneTests` 的封閉清單加兩個 CLI 測試檔；`ImportZoteroReportSurfaceTests` 的 `uncappedCollections` 具名 `writtenWithLegacyCopy` 不截的理由、`fullReport` 填它；`SanitizationBoundaryTests` 的 Error → 文字入口表跟著 `recordWriteFailure` 改寫；`Server.swift` 的型別完整分支不做 Error → 文字轉換；擲出端 `legacyCopyNotRemoved` 的 detail 在擲出站點逃脫；`reportLines` 的豁免具名 `$0.message`。
+
+---
+
+# 2026-09-30 守衛稽核的 R2 verify 修正（#689、#690）
+
+R2 verify 六席（requirements、logic、security、regression、devil's advocate、Codex）。本檔記 #689 與 #690 的處置、每一個 mutant 與結果。#702 的 finding（7–9、15–16、19–22、26）由另一條 branch 處理，不在這裡。finding 編號是那一輪合併清單的編號。
+
+## #690：trigger-coverage
+
+### 兩格負控的 workflow 注入改成 Actions 收的設定（finding 1，Codex MEDIUM）
+
+R1 加的兩格都讓同一個事件同時有 `paths` 與 `paths-ignore`，GitHub Actions 不收這種設定。通過那兩格只證明自製的解析器怎麼讀一份不合法的設定。
+
+- 「另一個 workflow 的 paths 涵蓋 `Sources/**` 卻不跑守衛」：把 `ci.yml` 的事件篩選整段（`paths-ignore:` 與它的五條）換成單一的 `paths: Sources/**`。
+- 「跑守衛的 workflow 以 `paths-ignore` 排除宣告範圍的一部分」：`census-parity.yml` 的 `push` 照舊只有 `paths`，`pull_request` 從 `paths: *parity_paths` 改成只有 `paths-ignore: Sources/AkashicS2/**`。兩個事件各一個鍵，是合法設定；只動 `Sources/AkashicS2/` 的 PR 真的不觸發這個 workflow。守衛不分事件，看到 `paths-ignore` 排除它就算未覆蓋，這一格要驗的正是這個判斷。
+
+Codex 另外建議用否定樣式（`paths:` 裡的 `!Sources/AkashicS2/**`）。沒有採用，理由是守衛的 `pathsMatch` 以 `fnmatch` 比對，不認 `!` 開頭的否定樣式：那一行會被當成一個比不到任何檔的樣式而忽略，於是被否定的那一片會被判成有覆蓋。兩個 workflow 檔今天沒有否定樣式（2026-09-30 `grep -nE "^\s*-\s*[\"']?!" .github/workflows/*.yml` 零命中），所以是零實例；要不要讓守衛認它，留給 orchestrator 決定是否開 issue。
+
+### 已知缺口清單的格式閘與比對（findings 3、11、24，regression MEDIUM；12、25，LOW）
+
+R1 的三格只走到欄數（少一欄）、過期、列管三件事。拿掉第三欄的 `#<issue>` 格式檢查、或比對時只比守衛不比樣式，負控仍 44/44；第三欄寫 `TODO` 的一行會把缺口放過。
+
+- 第三欄改用 `\A#[0-9]+\z`（先前是 `^#[0-9]+$`，ICU 的 `$` 在行尾 `\r` 前也匹配）。
+- CRLF：以 `\n` 切行之後去掉行尾那一個 `\r`。先前 CRLF 空行被當成一欄的條目（誤紅），第三欄是 `#690\r` 照收。
+- 同一個守衛、同一個樣式列兩次：第二行是格式不對，訊息說出兩個行號。先前第二條永遠命中不到，被報成「已經沒有缺口——把它從清單拿掉」，而缺口其實還在。
+- 條目對不到任何宣告（守衛檔不在、或樣式不逐字相同）：訊息說「對不到任何宣告」，不再說「已經沒有缺口」。這一條不在 finding 的要求裡，是新的「樣式不同」那一格需要一句真話才加的；finding 25 另外指出的「條目指向已刪除的守衛也說已經沒有缺口」一併由它處理。
+- `.githooks/acknowledged-ci-gaps.txt` 的檔頭補上重複、對不到宣告、CRLF 三句。
+
+新增五格，`trigger-coverage-mutations` 從 44/44 到 49/49：
+
+| 格 | 注入 | 預期 |
+|---|---|---|
+| 第三欄不是 `#<issue>` | 拿掉 `Sources/**`，兩支守衛列進清單、第三欄寫 `TODO` | rc=1，兩行格式不對，兩條缺口照報 |
+| 第一或第二欄空 | 一行第一欄空、一行第二欄空 | rc=1，兩行格式不對，沒有別的缺口 |
+| 樣式與宣告不同 | 拿掉 `Sources/**`，`NetworkConfinement` 列成 `Sources/**/*.swift`、`ZeroInstanceRowsAudit` 列正確的樣式 | rc=1，`NetworkConfinement` 的缺口照報、那一條「對不到任何宣告」 |
+| CRLF | 拿掉 `Sources/**`，兩條正確的條目與一個空行都用 CRLF | rc=0，兩條 `⊘`，訊息是「#690 追蹤」、不夾 `\r` |
+| 重複 | 拿掉 `Sources/**`，`NetworkConfinement` 列兩次 | rc=1，「重複」 |
+
+### 文字（findings 6、13、21；14）
+
+- `TriggerCoverage.swift` 的 doc comment 說機制的保留記在 `zero-instance-guards` 第 48 列，那是 ISSN 角色那一列（#587）。改成第 70 列。
+- 第 70 列的量測先前只有 `grep -cE '^[✗⊘] .*宣告 `'`，#690 之前的 binary、守衛以 rc=2 中止，都印 0。改成先存輸出、印 rc，再數 `✓` 行當正對照（2026-09-30：3），`✓` 是 0 時 `✗⊘` 的 0 不算數。第 70 列的理由欄補一句 R2 的處置，並寫明 `#<issue>` 只驗格式、不驗 issue 存在或仍開著。
+
+## #689：migrated-guard-control
+
+### 抽取與「認不出」的偵測分開（finding 2，Codex MEDIUM；10、18、23，LOW）
+
+R1 的「認不出的寫法要出聲」拿抽取那條 regex（binary 路徑後面恰好一個空格）去找漏網的呼叫。雙空格、TAB、續行、引號包住的 binary、變數、迴圈變數，兩邊都看不到：它們會執行，卻既不在名單裡、也不被報出來。
+
+- 抽取的分隔改成 `[ \t]+`：雙空格與 TAB 的呼叫進名單，被要求負控。
+- 偵測改成獨立找 `.build/debug/akashic-guards` 的每一處出現（只找路徑，不管後面接什麼），每一處都要落在一個被抽取認得的呼叫裡。例外只有兩個具名的形狀：`[ ! -x .build/debug/akashic-guards ]` 存在檢查，與整行只有一個 `echo "…"`、引號裡沒有 `$` 與反引號。`run-guards.sh` 今天恰好有這兩處，拿掉例外（N6）守衛對乾淨的 runner 報兩條問題。
+- 訊息改成「這一行有 `.build/debug/akashic-guards`，但抽取認不出它是哪一支守衛的呼叫」。
+- 負控格涵蓋雙空格、TAB、變數、引號、echo 之後的呼叫五種（見下表）。續行（`akashic-guards \` 換行接子命令）、迴圈裡的 `do .build/debug/akashic-guards "$g"`、獨立一行的 `.build/debug/akashic-guards "$g"` 三種只在副本裡手動驗過：rc=1，三行各一條「認不出」。沒有做成格子。
+
+### 受測對象與自我負控的豁免（finding 4，DA MEDIUM；17，LOW）
+
+DA 席在真實 harness 上做出四個掏空的形狀，全部 rc=0。這一輪不改設計（執行期的證據要另一個設計，另開 issue），只做兩個便宜的收緊，並把宣稱改成它實際做到的事：
+
+- 賦給變數的 argv 陣列字面（`let x = ["<g>"]`、`var x = [BIN, "<g>", …]`）要 `x` 在同一檔出現在執行的位置（`guardArgv: x`、`arguments = x`、`exec(x`）才算受測對象。擋下形狀 1（七處 `guardArgv: consistency` 全換掉、宣告留著）與形狀 2 的 `let _dead = ["<g>"]`。
+- 「自己就是負控」的豁免只給出現在對應表裡的 harness（以某支它宣告的守衛為受測對象），不再只看四個文字條件。擋下形狀 4 與 finding 17（守衛本體塞一段沒人呼叫的 `Process()` 與 binary 路徑）。沒被豁免、又長得像 harness 的守衛，訊息多一行說它為什麼不算。
+- 宣稱：`MigratedGuardControl.swift` 檔頭與 #689 的 changelog 原本寫「真的以它為受測對象」「宣告並執行它」，讀起來像驗了執行。改成「source 文字裡有執行它的寫法」，檔頭與 changelog 的誠實邊界逐一列出四個形狀的現況。
+
+仍然通過的兩個形狀（2026-09-30 在副本裡以這一輪的 binary 實測）：在另一支 harness 加 `// negative-control-for: trigger-coverage` 與一個沒人呼叫的 `func neverCalled() { _ = exec([BIN, "trigger-coverage"]) }`，刪掉 trigger-coverage 自己的負控之後 rc=0「無缺口」；`main.swift` 把 `case "trigger-coverage-mutations":` 的分派改成 `exit(0)`，rc=0。同一份副本裡改成 `let _dead = ["trigger-coverage"]`，rc=1，兩條（缺負控、宣告是空的）。
+
+### zero-instance-guards 第 71 列（finding 5，LOW）
+
+兩個出口（「宣告是空的」「抽取認不出」）今天都是零實例，依規則加第 71 列：理由欄寫它與第 21 列的差別（偵測不得與它要補的抽取共用失敗條件），「各列共通的東西」加一條 bullet，表下方加可重跑的量測。量測的第一行確認 binary 有這兩條檢查，要寫成 `LC_ALL=C grep -a -q`：macOS 的 `/usr/bin/grep` 在 UTF-8 locale 下對 binary 檔比不到中文字串，同一個 binary 以 `grep -a -c '抽取認不出'` 量，`LC_ALL=C` 印 3、不設印 0。第 13、15 列的量測用的是同一種 `grep -a -q` 寫法，可能有同一個問題，這一輪沒有去改。
+
+另一條 branch 也可能在同一個表加列；兩邊都加的話，merge 時其中一列要改號。
+
+### 新增的負控格
+
+`audit-guards-mutations` 從 68/68 到 75/75：
+
+| 格 | 注入 `run-guards.sh` 或 source | 預期 |
+|---|---|---|
+| 雙空格 | `.build/debug/akashic-guards  fake-ds-guard` | 被抽取認得，報它缺負控 |
+| TAB | `.build/debug/akashic-guards<TAB>fake-tab-guard` | 同上 |
+| 變數 | `G=.build/debug/akashic-guards; "$G" fake-var-guard` | 「抽取認不出」，指名那一行 |
+| 引號 | `".build/debug/akashic-guards" fake-quoted-guard` | 同上 |
+| echo 之後的呼叫 | `echo "probe"; .build/debug/akashic-guards fake-echo-guard` | 同上（不算 echo 的例外） |
+| 只剩變數宣告 | `PluginRootsMutations.swift` 的七處 `guardArgv: consistency,` 全換成別的守衛 | 「宣告是空的」 |
+| 守衛本體的死碼 | 刪掉 `network-confinement` 的負控（檔、分派、runner 那一行），在守衛本體加一段沒人呼叫的 `Process()` 與 binary 路徑 | 報 `network-confinement` 缺負控、說它不算自我負控 |
+
+## 負對照（mutant）
+
+在暫存目錄複製 `Sources/akashic-guards/`、改一處、以 `swiftc -Onone` 編成另一支 binary，放進一份只含 harness 所需子樹的 repo 副本，在那裡跑 harness。工作樹不動：每個 mutant 的原始碼與工作樹以 `diff -rq` 比對，恰好只有被改的那一個檔不同。
+
+| mutant | 改了什麼 | 結果 |
+|---|---|---|
+| M1 | 第三欄的 `#<issue>` 檢查恆真 | 48/49，只有「第三欄不是 `#<issue>`」失敗（rc=0，缺口被放過） |
+| M2 | 拿掉第一欄非空的檢查 | 48/49，只有「第一或第二欄空」失敗（多一條對不到宣告的缺口） |
+| M3 | 拿掉第二欄非空的檢查 | 48/49，同一格失敗 |
+| M4 | 比對時只比守衛、不比樣式 | 48/49，只有「樣式與宣告不同」失敗（rc=0） |
+| M5 | 不去掉行尾的 `\r` | 48/49，只有「CRLF」失敗（CRLF 空行與條目被報成格式不對） |
+| M6 | 不檢查重複 | 48/49，只有「重複」失敗 |
+| M7 | 對不到宣告的條目也說「已經沒有缺口」 | 48/49，只有「樣式與宣告不同」失敗 |
+| M8 | 範圍檢查裡「workflow 有跑這支守衛」恆真 | 48/49，只有重建的 `ci.yml` 那格失敗（rc=0） |
+| M9 | 範圍檢查不看 `paths-ignore` | 48/49，只有重建的 `pull_request` 那格失敗（rc=0） |
+| N1 | 抽取的分隔改回一個空格 | 73/75，雙空格與 TAB 兩格失敗（改成被報「認不出」，而不是被要求負控） |
+| N2 | 偵測改回只看長得像呼叫的那些 | 72/75，變數與引號兩格失敗（rc=0），另有一條後設檢查：兩格的輸出逐字相同 |
+| N3 | echo 的例外放寬成「行首是 echo」 | 74/75，只有「echo 之後的呼叫」失敗（rc=0） |
+| N4 | 賦給變數的字面不看有沒有被用到 | 74/75，只有「只剩變數宣告」失敗（rc=0） |
+| N5 | 自我負控的豁免改回只看四個文字條件 | 74/75，只有「守衛本體的死碼」失敗（rc=0） |
+| N6 | 拿掉兩個具名例外 | 對乾淨的 `run-guards.sh` 直接跑 `migrated-guard-control`：rc=1，兩條「認不出」（`-x` 檢查與 echo 那兩行） |
+
+每個 mutant 都在它自己的副本裡；「還原」是工作樹本來就沒被改過，以 `diff -rq` 確認。
+
+**修正前的守衛跑新格**（同一個方法：把 `TriggerCoverage.swift` 與 `MigratedGuardControl.swift` 換回 `2e9d5c67` 的版本、資料檔用這一輪的）：
+`trigger-coverage-mutations` 46/49，紅的是「樣式與宣告不同」（訊息說「已經沒有缺口」）、「CRLF」「重複」；「第三欄不是 `#<issue>`」與「欄位空」兩格在修正前就綠——它們釘的是本來就在的條件（M1–M3 證明它們有用），不是新行為。
+`audit-guards-mutations` 68/75，紅的是雙空格、TAB、變數、引號、只剩變數宣告、守衛本體的死碼六格，另一條是後設檢查（多格輸出逐字相同）；「echo 之後的呼叫」在修正前就綠——舊的偵測本來就抓得到它，這一格釘的是新加的 echo 例外沒有放寬（N3）。
+
+---
+
+# 2026-09-30 enrich 的來源欄位走 #674 的 retrieval 形狀檢查；references 空陣列兩面都拒絕（#695）
+
+#674 讓 person 與 venue 的 `references` 寫入面共用一個解析函式，並收緊擷取型（retrieval）的形狀：`status` 必填、`url` 只收 http／https 且不含帳密、`retrieved` 是 ISO 8601。留下兩處沒對齊：`enrich` 的 `sourceURL`／`sourceRetrieved`／`sourceStatus` 寫的也是 retrieval reference，卻只驗長度；`"references": []` 在 person 是 no-op、在 venue 是錯。
+
+使用者 2026-09-30 裁決：enrich 的來源欄位**共用同一個解析函式**；空陣列**兩面都拒絕**。
+
+## 改了什麼
+
+### 擷取型的形狀只剩一份
+
+- 新檔 `Sources/AkashicCore/RetrievalWriteShape.swift`。`firstIssue(url:retrieved:status:statusRequired:names:echo:)` 驗四件事，先後固定：status 範圍（100–599）→ 缺 status（不預設 200）→ url（http／https、主機非空、不含帳密，不回顯原值）→ retrieved（ISO 8601）。`isValidRetrievedInstant`、url 的判斷與 `looksLikeURLScheme` 從 `ReferenceWriteParsing.swift`（AkashicMCPKit）逐字搬來，那裡的副本刪除。
+- 搬到 Core 的理由：`AddOnlyEnrichment`（enrich 的提案驗證）住在 Core，看不到 MCPKit。兩個呼叫點：
+  1. `AkashicService.parseReferenceObjects`（person／venue 的 references，#674）。
+  2. `AddOnlyEnrichment.validate`（enrich 的每一筆提案，CLI `enrich --from` 與 MCP `akashic_enrich` 共用的解碼與驗證）。
+- 兩個面的差異只在參數：
+  - `names`：訊息指名呼叫端的鍵（`references[0].url` 或 `sourceURL`），離線來源的出路不同（references 改用 judgement 型；enrich 只給 `sourceDigest`）。
+  - `statusRequired`：references 在「純擷取型」時為真（有 url、retrieved、media type 或 content，而沒有 statement／rests_on）；enrich 在給了 url、retrieved 或 media type 時為真。**只給 `sourceDigest` 不觸發**——那是回顯、不是在寫 reference（#517），`akashic-venue-works` 的摘要提案就是這個形。
+  - `echo`：references 的訊息直接進 `ServiceError`（自帶消毒），回顯的值在這裡逃一次；enrich 的理由進 `InputError`，由消費端在擲出站點逃一次，回顯原樣、只截 80 個 scalar，否則逃兩次。
+- enrich 的空字串視同沒給，與 `retrievalKind`／`missingSourceFields` 的既有判準一致；只有空白的 url 不是空字串，照樣被拒（先前它會以 url `"  "` 寫進 store）。
+- 失敗語意沿用 enrich 輸入錯的既有做法：`InputError.invalidProposal`，整批拒絕、零寫入、指名第幾筆。CLI 是執行期失敗 1（提案檔是 argv 以外，`RuntimeFailure` 第 2 條）。
+
+**改變的行為**：給了 url／retrieved 卻沒給 status，先前是值照補、reference 不寫、理由進 `provenanceSkipped`（#542 R2），現在整批拒絕。MCP 的 `sourceStatus` 說明原本寫著「省略即不寫 reference」，那個出口改成只給 `sourceDigest`。`WorkFieldProvenanceTests.testMissingStatusWritesNoReferenceAndSaysWhy` 釘的是舊行為，改寫成 `testMissingStatusIsRefusedNotFabricated`。
+
+### 空陣列
+
+- 拒絕從 `parseVenueReferences` 搬進 `parseReferenceObjects`，兩面同一句：「references 是空陣列——沒有要附的 reference 就不要給這個鍵」（先前 venue 說「這個參數」）。person 側的 CLI 經 `checkUpdatePersonFields` 在 `validate()` 呼叫同一個函式，所以是用法錯誤 64；venue 側本來就是 64。
+- `ReferenceWriteContractTests.testEmptyArrayIsStillANoOpForPersonAndRefusedForVenue` 釘的是 #674 有記錄的差異，改成 `testEmptyArrayIsRefusedOnBothFacesWithTheSameSentence`（四個入口、同一句）。
+
+### 描述與規則
+
+- MCP：`akashic_enrich` 的總述與三個 source 鍵、`akashic_update_person` 的描述、`akashic_update_venue` 的 `references` 描述。CLI：`enrich --from`、`update-person --fields`、`update-venue --references` 的 help。
+- `mcp-cli-parity` 三列（`akashic_update_person`、`akashic_update_venue`、`akashic_enrich`）加「#695 重新確認，裁決不變、契約有改」；`update_person` 列裡「空陣列是有記錄的差異」與「enrich 仍是各自的契約」兩句劃掉。`zero-instance-guards` 第 66 列的誠實邊界（「enrich 沒有跟著收緊」）劃掉。`docs/store-format.md` 兩處同步。`plugin/CHANGELOG.md` 記下兩個不相容的改變。
+
+## 測試
+
+- `EnrichRetrievalShapeTests`（AkashicKitTests，7 支）：20 格形狀錯各自整批拒絕並說出鍵與錯的種類（ftp、file、無 scheme、javascript:、前導空白、只有空白、缺主機、帳密兩種、retrieved 四種、status 三種、缺 status 四種組合）；帳密不回顯；一筆壞的讓前面合法的那筆也不產生計畫、指名第 2 筆；缺 status 先於 url／retrieved 報；蛇形別名走同一道檢查；合法形狀（port、IPv6、大寫 scheme、帶時區、404）照寫；只給 digest、給 digest 加 status 沒給 url 仍是略過並具名。
+- `EnrichRetrievalShapeServiceTests`（AkashicMCPTests，2 支）：同一個形狀錯，`enrich`（dry-run 與 apply）與 person 的 `references` 說出**同一句**核心訊息、零寫入——「同一種記錄只剩一份寫入契約」的量法；合法的一筆寫進去且 reference 帶著送來的值。
+- `EnrichCLITests.testMalformedSourceShapeRefusesTheWholeFile`：真 binary，三種壞提案（ftp、帶帳密的蛇形別名、缺 status）各讓整個檔零寫入、exit 1、不回顯帳密。
+- `StdioE2ETests.testEnrichSourceShapeAndEmptyReferencesAreRefused`：真 binary 的 MCP 面，enrich 的 ftp、person 與 venue 的 `references: []`，零寫入。
+- `ServiceArgvExitCodeTests.testReferencesContractIsAUsageErrorOnBothFaces` 多兩格：兩面的 `[]` 都是 64、同一句。
+
+修之前（RED）：新增與改寫的 13 支裡 10 支紅（86 個斷言失敗；同批另跑 12 支既有的 `ReferenceWriteContractTests`，全綠）。綠的三支釘的是應保留的既有行為（合法形狀照寫、只給 digest 照舊略過）。
+
+完整套件與守衛的結果見〈量測〉。
+
+## 負控
+
+反向編輯、`cmp` 對照備份確認還原（不用 `git checkout`）：
+
+| 反向編輯 | 應紅的測試 | 結果 |
+|---|---|---|
+| NC1：`AddOnlyEnrichment.validate` 的 `if let why = RetrievalWriteShape.firstIssue(` 改成 `if false, let why = …`（enrich 不驗形狀） | enrich 的核心、service、CLI、MCP 測試 | 跑 12 支，紅 9 支（78 個斷言）：`EnrichRetrievalShapeTests` 5 支、服務層的同句測試、CLI 的整檔拒絕、MCP 真 binary、`testMissingStatusIsRefusedNotFabricated`。綠的 3 支是應保留的既有行為（合法形狀照寫、只給 digest 照舊略過、服務層合法照寫） |
+| NC2：`parseReferenceObjects` 的 `guard !raw.isEmpty` 改成 `guard raw.isEmpty \|\| true`（空陣列放行） | 兩面的空陣列測試 | 跑 19 支，紅 3 支（16 個斷言）：`testEmptyArrayIsRefusedOnBothFacesWithTheSameSentence`、CLI 的用法錯誤 64、MCP 真 binary |
+| NC3：`RetrievalWriteShape.firstIssue` 的 `if status == nil, statusRequired` 改成 `…, statusRequired, false`（共用函式不再報缺 status） | 兩個面的缺 status 測試**同時**紅 | 跑 22 支，紅 4 支（15 個斷言）：enrich 的兩支、`ReferenceWriteContractTests.testMissingStatusIsReportedBeforeAMalformedURLOrRetrieved`、服務層同句測試的 enrich 與 person 兩半。一個反向編輯讓兩個面一起紅，是「同一個函式」的量法 |
+
+三個反向編輯各自以反向字串替換還原，與備份 `cmp` 相同；還原後同一組 43 支測試全綠。
+
+## 量測
+
+- **完整套件**：4,345 支，0 失敗、1 支 skip。**守衛**：`run-guards.sh` rc 0（parity 表 MCP 34、CLI 56、橫切 2；zero-instance 裁決表 70 列）。
+- **tools/list**：50,350 bytes（改前 50,232，多 118；預算 52,000）。量法：真 binary 送 initialize 與 tools/list，數回應那一行的位元組，同 `StdioE2ETests.testToolsListResponseStaysWithinByteBudget`。
+- **live store**（2026-09-30 唯讀，以 PyYAML 解析 `entities/*.yaml`，沒有寫入）：7,649 筆記錄、讀不到的檔 0。帶 `url` 的擷取型 reference 33 筆，全在 work 上、全是 `fields.<鍵>`（`enrich` 寫的）。scheme 全是 `https`、無帳密、`retrieved` 全是裸日期、status 全是 200，**會被新檢查拒的 0 筆**。person、venue、organization 的擷取型 reference 0 筆。
+- 空陣列沒有 store 面的量測：它是寫入參數，不進 store。
+
+## 誠實邊界
+
+- 只給 `sourceDigest` 仍是回顯。依 #674 字面的「任何擷取側欄位在場就要 status」，它應該被拒；不拒是因為它不寫 reference，而摘要提案靠它（#517）。
+- 給了 status 而 url 或 retrieved 缺席，仍是值照補、reference 不寫、理由進 `provenanceSkipped`（#542 R2），沒有改成拒絕。person／venue 的 references 對同一個形狀是拒絕（平面 init 要四欄）。裁決只點名 status 必填與三項形狀，「不齊就拒絕」沒有裁，留著。
+- 錯誤訊息的鍵用駝峰名。提案檔寫蛇形（`source_url`）時，訊息說的是 `sourceURL`。
+- `references` 面缺 status 的訊息，離線來源的出路從「離線來源改用 judgement 型」改成與 url 那句相同的「離線來源（本機檔案、掃描檔）改用 judgement 型（statement＋rests_on 指向存檔）」。一份 `Names` 只帶一個出路。
+- status 的範圍檢查在 references 面移到 `rests_on` 的型別檢查之後。兩個都錯時，先報的從 status 變成 rests_on；單一錯誤的訊息不變。
+
+---
+
+# 2026-09-30 GitHub Actions 釘到 commit SHA（#706）
+
+`ci.yml` 與 `census-parity.yml` 以版本標籤引用 `actions/checkout@v4`、`actions/cache@v4`。標籤可以被移動；#690 讓 `census-parity.yml` 在所有 `Sources/**` 的 PR 上都跑，暴露面變大（#690 R1 verify security 席）。
+
+## 改了什麼
+
+- 兩個 workflow 的四個 `uses:` 改成 `owner/action@<SHA> # vX.Y.Z`。SHA 是 2026-09-30 以 `gh api repos/<owner>/<action>/commits/v4 --jq .sha` 解析，版本註解是指向同一個 commit 的版本標籤：
+  - `actions/checkout` v4 → `11d5960a326750d5838078e36cf38b85af677262`（v4.4.0）
+  - `actions/cache` v4 → `0057852bfaa89a56745cba8c7296529d2fc39830`（v4.3.0）
+- 更新方法寫在 workflow 註解裡。使用者 2026-09-30 裁決：手動更新，不加 Dependabot。
+- 新測試 `WorkflowActionPinningTests`：`.github/workflows/` 裡每一個 `uses:` 都要是 40 位 SHA 加行尾版本註解；掃不到任何 workflow 或任何 `uses:` 行時失敗，不當成通過。
+- `TractatusInterfaceTests.testCICheckoutFetchesFullHistoryForStrictCorpusEvidence` 原本以 `actions/checkout@v4` 字面定位 checkout 那一步，改成只比對到 `@`。
+
+負控：把 `ci.yml` 的 `actions/cache@<SHA> # v4.3.0` 改回 `actions/cache@v4` → `WorkflowActionPinningTests` 紅（指名 `ci.yml:72`）；以備份還原、`cmp` 一致。
+
+## fork PR 核准設定
+
+2026-09-30 讀 `repos/PsychQuant/Akashic-Library/actions/permissions/fork-pr-contributor-approval` 得 `first_time_contributors`（首次貢獻者的 fork PR 要核准才跑）。使用者裁決維持不改：`pull_request` 事件下 fork PR 的 workflow 只拿到唯讀 token、拿不到 secrets，兩個 workflow 也已設 `permissions: contents: read`、checkout 不留憑證。
+
+## 誠實邊界
+
+- 釘住的是 action 本身的 commit；action 在執行時自己下載的東西（例如 cache 的後端）不在這個範圍。
+- 手動更新代表沒有任何機制提醒有新版本；測試只擋「退回標籤」，不擋「SHA 過舊」。
+
+## R1 verify 之後（2026-09-30）
+
+R1 ensemble 沒有 HIGH、MEDIUM；這一輪處理五則 LOW：
+
+- **辨識補齊**（第 22、24 則）：`WorkflowActionPinningTests` 認得加引號的鍵（`"uses":`）與 flow-style（`- {uses: x}`），CRLF 檔改以 NSString 的 UTF-16 單位切行、再剝掉行尾的 `\r`——`String.split(separator: "\n")` 切不開 CRLF（Swift 把 `\r\n` 當成一個 Character），先前整份讀成一行時，檔內任何一處 `# v` 都能讓沒有版本註解的行過關。新測試 `testCRLFFileIsSplitIntoLines`；負控：改回 `String.split` → 兩個斷言紅（行號 `[1, 1]`、沒有註解的那一行判成已釘）。本機 action（`./…`）放行、`docker://` 要釘到 `@sha256:<64 位>`；`.github/actions/**/action.yml` 若存在也掃（目前沒有）。新增 `testRecognitionAndPinningCases` 對每一種形狀各一格，免得辨識寫錯時主測試因為「剛好沒有這種寫法」而綠。
+- **SHA 出處**（第 16、25、33 則）：更新程序改成先選定確切的版本標籤（`vX.Y.Z`），以 `gh api repos/<o>/<a>/commits/<vX.Y.Z> --jq .sha` 取 SHA，再以 `gh api repos/<o>/<a>/compare/<SHA>...<vX.Y.Z> --jq .status` 確認是 `identical`。依這個程序重驗兩個 SHA：checkout v4.4.0、cache v4.3.0 都是 `identical`。
+- 測試檔頭寫明它只擋形狀：SHA 是否屬於上游、版本註解是否對得上，要連網，由更新程序核對。
+
+誠實邊界補一條：repo 的 `sha_pinning_required` 是 false（R1 security 第 39 則讀到），釘 SHA 目前只靠這支測試與 review，沒有伺服器端強制；要不要開是 repo 設定，本次沒有動。
 
 ---
 
