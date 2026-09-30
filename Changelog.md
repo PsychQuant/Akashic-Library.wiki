@@ -1,6 +1,6 @@
 # Changelog
 
-全部 175 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
+全部 179 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
 
 ---
 
@@ -194,7 +194,7 @@ TZ=Asia/Taipei git log cbc7d400 --since=2026-08-31T00:00:00+08:00 --until=2026-0
 - `store-source` 以 descriptor 開檔（`O_NONBLOCK`），`fstat` 確認是普通檔。目錄與 FIFO 先前走 `Data(contentsOf:)`：目錄是一個看不出原因的「讀不到」，FIFO 會讓呼叫卡住等一個寫入者；現在兩者都具名拒絕，開檔不卡住。
 - `ZoteroStorageFile.read`（整份讀進 `Data`）換成 `openVerified`：同樣的 `O_NOFOLLOW`、`fstat`、`F_GETPATH` 判斷，交回停在開頭的 descriptor 讓呼叫端逐塊讀。
 
-`copy-zotero-attachments` 的讀取次數：計畫一遍（算 digest），複製兩遍（`storeSource(contentsOf:expectedDigest:)` 先驗 digest 與計畫相同、再逐塊複製並再算一次）。先前是計畫一遍、複製一遍但整份在記憶體裡。多讀一遍換到的是記憶體與檔案大小無關；三遍都從 `openVerified` 交回的 descriptor 讀。
+`copy-zotero-attachments` 的讀取次數：計畫一遍（算 digest），複製兩遍（`storeSource(contentsOf:expectedDigest:)` 先驗 digest 與計畫相同、再逐塊複製並再算一次）。先前是計畫一遍、複製一遍但整份在記憶體裡。~~多讀一遍換到的是記憶體與檔案大小無關~~（R1 verify 實測當時不成立：每塊的緩衝留到行程結束——見文末〈R1 verify 之後〉）；三遍都從 `openVerified` 交回的 descriptor 讀。
 
 ### 3. 既有 blob 的比對
 
@@ -208,7 +208,7 @@ TZ=Asia/Taipei git log cbc7d400 --since=2026-08-31T00:00:00+08:00 --until=2026-0
 
 第三種不在裁決的字面（「補存時」「已連過」）裡：同一個風險、同一個比對，不比的話會把一份已知是壞的存檔連到 work 上、再替它記一條取得記錄。所以一併比。
 
-不符的列在新的報告欄 `storedBlobMismatch`（`ZoteroAttachmentCopyReport.StoredBlobMismatch`：Zotero 那一份的 item、存檔的實際大小、存檔內容的 digest——大小不同時是 nil、是否已連在 work 上）。處置：**不覆寫**那一份、不補記、不新連。CLI 印一段「sources/ 已有這個 digest 的存檔，但內容與 Zotero 原檔不符」，逐檔列 citekey、路徑、已連／要新連、兩邊的大小與 digest，並說「把 sources/ 裡那一份移走後重跑，會以 Zotero 原檔補存」。`--apply` 遇到時非零結束（收容不是吞掉，與 `writeFailed`、`restoreFailed` 同一條）；乾跑只列出。判不出來的（位置上是目錄、讀不到）沿用 `localCopyUnverifiable` 具名略過。
+不符的列在新的報告欄 `storedBlobMismatch`（`ZoteroAttachmentCopyReport.StoredBlobMismatch`：Zotero 那一份的 item、存檔的實際大小、存檔內容的 digest——大小不同時是 nil、是否已連在 work 上）。處置：**不覆寫**那一份、不補記、不新連。CLI 印一段「sources/ 已有這個 digest 的存檔，但內容與 Zotero 原檔不符」，逐檔列 citekey、路徑、已連／要新連、兩邊的大小與 digest，並說「把 sources/ 裡那一份移走後重跑，會以 Zotero 原檔補存」。`--apply` 遇到時非零結束（收容不是吞掉，與 `writeFailed`、`restoreFailed` 同一條）；乾跑只列出。判不出來的（位置上是目錄、讀不到）沿用 `localCopyUnverifiable` 具名略過——~~三種情形都是~~這一句當時只對已連過的兩種成立，新連結只擋內容不符（R1 verify 以真 binary 重現：位址上是目錄時照樣連上並報「已複製」），R1 補上。
 
 `copy-zotero-attachments` 只有 CLI 面（`mcp-cli-parity` 的 CLI-only 表），這一欄因此只在 CLI 出現；MCP 的單檔對應 `akashic_store_source` 同批加了同一個上限，回應鍵不變。
 
@@ -249,12 +249,20 @@ TZ=Asia/Taipei git log cbc7d400 --since=2026-08-31T00:00:00+08:00 --until=2026-0
 
 ## 誠實邊界
 
-- **上限只約束寫入**：既有的存檔不因此變成不合法，`checkStoredBlob` 對它們不設上限（逐塊，記憶體仍與大小無關）。
-- **逐塊只由讀取迴圈證明**：`testDigestAndCopyNeverAskForMoreThanOneChunk` 證的是經過 `pump` 的讀取每次只要一塊。所有讀 handle 的路徑都經 `pump`（`contentDigest(reading:)`、`storeSource(contentsOf:)`），但一個日後新加、自己 `readToEnd()` 的呼叫端不會讓任何測試紅。沒有量測記憶體用量的測試（會不穩定）。
+- **上限只約束寫入**：既有的存檔不因此變成不合法，`checkStoredBlob` 對它們不設上限（逐塊；~~記憶體仍與大小無關~~當時不成立，R1 起每塊讀完即釋放）。
+- **逐塊只由讀取迴圈證明**：`testDigestAndCopyNeverAskForMoreThanOneChunk` 證的是經過 `pump` 的讀取每次只要一塊。所有讀 handle 的路徑都經 `pump`（`contentDigest(reading:)`、`storeSource(contentsOf:)`），但一個日後新加、自己 `readToEnd()` 的呼叫端不會讓任何測試紅。~~沒有量測記憶體用量的測試（會不穩定）~~——沒有那支測試，正是「每次只要一塊」被誤讀成「記憶體有界」的原因；R1 加了真 binary 的尖峰 RSS 測試（`SourceIntakeMemoryCLITests`）。
 - **比對在計畫時做**：計畫到實跑之間，`sources/` 裡那一份再被換掉看不到（沒有 store 層的鎖），與 #606 既有的時間窗同一類。
 - **`store-source` 讀兩遍**：兩遍之間檔案變了，拒絕（`在讀取期間內容變了`），不會存下一份與 digest 不符的內容；但也就要人重跑。
 - **不符的 blob 沒有工具面可以移除**：`sources/` 沒有「移除一筆存檔」的面（與 #544 同族），訊息請人手動移走那一份（它不進 git）。
 - **`store-source` 碰到既有 blob 仍不比對**：裁決的第三件只及於 `copy-zotero-attachments`。`store-source` 重存一份位址上已有東西的內容時，照舊回 `bytesWritten: false`、不覆寫，不檢查那一份對不對。
+
+## R1 verify 之後（2026-09-30）
+
+R1 verify 的 #703 部分有兩個 HIGH，都成立、都已修；細節、量測與負對照在 `changelog/2026-09-30-b22-r1-fixes-703.md`，這裡只列上面哪幾句被推翻：
+
+- **「記憶體與檔案大小無關」當時為假**（DA 第 2 則、regression 第 8 則）。`FileHandle.read(upToCount:)` 回 autoreleased 的緩衝，CLI 沒有外層 pool 排水，每一塊留到行程結束：本輪重量，改動前的 binary 存 128 MiB 的檔尖峰 RSS 284,557,312 bytes（約 2.1 倍）。`pump` 改成每塊一個 autorelease pool 之後，同一個檔比 1 MiB 的多 1,146,880 bytes。上面三處說法已劃掉並註明。
+- **新連結只擋 `.mismatch`**（Codex 第 1 則等五席）。位址上是目錄、懸空 symlink 或讀不到時照樣連上並記取得記錄。已改成窮舉的 `switch`。
+- 其餘：暫存檔路徑納入整批的存檔前置；不支援 `RENAME_EXCL` 的檔案系統（exFAT、FAT32，本輪在磁碟映像上實測 `ENOTSUP`）退到 `link(2)`、再退到確認後一般改名；中斷的存檔留下的暫存檔由 doctor 報出（`zero-instance-guards` 第 73 列）；同一筆內內容相同的第二個附件跟著第一個的結果；上限的單位寫成 MiB（裁決原話「256 MB」照引）。
 
 ---
 
@@ -405,6 +413,74 @@ d 第一次跑是綠的：那一次緊接在停掉一個卡住的舊負控 runne
 - 同一個絕對路徑出現在公開文件裡的隱私面由 #693 處理，本次不動。
 - 信任錨點移到被推送的樹本身：工作樹的 `.githooks/pre-push` 可以自我核准（R1 security 第 34 則）。這與相對路徑的 `core.hooksPath` 相同，而 pre-push 本來就只是本機的品質閘，不是安全邊界。
 - 比對依賴 cwd 是工作樹根目錄：git 呼叫 hook 時成立；手動從子目錄執行時會對「其實就是工作樹自己的那一份」印出「工作樹沒有 .githooks/pre-push」的警告（R1 第 27、42 則），不影響結果。
+
+---
+
+# 2026-09-30 工具描述守衛往下一層看封閉的巢狀路徑表；每條寫入腿都要有 payload 情境（#700）
+
+#672 的守衛（`ToolPayloadKeyGuardTests`）只取回應的頂層鍵，物件底下的陣列或物件的鍵看不到；它的「新增工具要同時加情境」也只擋新工具，擋不到既有工具的新腿——#675 的 `edit_name_segment` 就是這樣漏掉、batch14 R1 verify 才抓到的。使用者 2026-09-30 裁決 (a)：守衛只對一張封閉的巢狀路徑表往下一層，每一列寫明為什麼那一層的鍵要說明；另以 `WriteGateRulings` 的逐腿裁決表為來源，要求每條寫入腿都有一個 payload 情境。
+
+## 巢狀路徑表（`ToolPayloadNestedPaths`）
+
+封閉列舉，六列，都是 #700 本文點名的路徑。路徑的形狀是封閉的三種：`person`（值是物件，取它的鍵）、`items[]`（物件陣列，取元素鍵的聯集）、`people[ref]`（以資料為鍵的字典，取各值的鍵的聯集）。守衛往下**恰好一層**：表外的巢狀物件不看，列入的路徑也不看第二層。
+
+| 工具 | 路徑 | 為什麼那一層的鍵要說明 | 情境取到的鍵 |
+|---|---|---|---|
+| `akashic_enrich` | `items[]` | 每筆提案的結果只在這一層（補了什麼、來源 reference 寫了沒、哪些值被拒）；#672 點名的 provenance 鍵住在這裡 | 13：additions、alreadyPresent、category、citekey、index、matches、provenanceOmitted、provenancePlanned、provenanceSkipped、provenanceWritten、reason、refused、sourceDigest |
+| `akashic_resolve_people` | `people[ref]` | 歧義條目的 personRefs 是不透明 ref，區辨一個人的欄位只在這一層送一次 | 11：currentAffiliation、died、formerAffiliation、formerAffiliationEnd、key、names、namesTotal、observedAffiliation、observedAffiliationAt、openalex、orcid |
+| `akashic_update_entry` | `sourcesAdded[]` | add_sources 宣告的每份副本的取得記錄只在這一層 | 6：acquisition、digest、mediaType、note、origin、retrieved |
+| `akashic_update_venue` | `nameSegments[]` | edit_name_segment 是判定型寫入，每一段做了什麼只在這一層回報 | 5：action、after、before、name、reason |
+| `akashic_update_venue` | `displayNameChanged` | 沒有 authorized 的 venue 改名字段會連帶換掉顯示名；前後值只在這一層 | 2：after、before |
+| `akashic_person` | `person` | person key 直查時人物本身的資料都在這一層；頂層只有三個容器鍵 | 4：affiliations、key、names、verdicts |
+
+巢狀鍵的比對與頂層同一條規則：鍵名以識別字邊界出現在該工具說明的任何一處就算數（裁決 (a)，不要求寫成 `items[].<鍵>`）。刻意不寫的鍵在 `ToolPayloadKeyExemptions` 以全名豁免（`items[].reason`）。`testEveryNestedPathIsLive` 要求每一列在至少一個情境裡以宣稱的形狀出現、取得到鍵——形狀不對（宣稱陣列而實際是物件）記成情境問題、守衛紅，不是悄悄取零個鍵。
+
+為了讓這幾列有東西可守，加了兩個情境：`akashic_enrich` 的「dry_run provenance states」（來源齊備、值補了而 reference 刻意不寫、來源只給 digest、ISSN 被拒）與 `akashic_resolve_people` 的「list with distinguishing fields」（三個名字、ORCID／OpenAlex／卒年／現職、已結束與只被觀測到的隸屬）。
+
+## 每條腿都要有情境（`ToolPayloadLegTests`）
+
+兩個來源，缺一不可：
+
+1. **MCP 工具的每個參數**（真 binary `tools/list` 的 `inputSchema.properties`，148 個）：要有情境在 `PayloadScenario.params` 宣告它（124 個），或在 `ToolPayloadLegs.unexercised` 寫一列理由（24 個：`akashic_search` 的查詢條件、`akashic_s2` 其他端點的輸入、`akashic_libraries` 文件型與規則型的規則內容、`resolve_people` 的 `confirm_tiers` 等）。宣告了而 schema 沒有、寫了理由而其實有情境，都紅（不留過期的列）。**擋住 #675 那一類的是這一半**：`update-venue` 在裁決表裡是命令層的一格，逐腿表只涵蓋三個 resolve 命令。
+2. **CLI 裁決表**（`Sources/akashic/WriteGateRulings.swift`）：37 個會寫 store 的命令（過閘或不閘），加上三個逐腿命令的 19 條寫入腿。命令與腿先照機械規則對到 MCP（`update-venue` → `akashic_update_venue`、`--drop-venue` → `drop_venue`，19 條腿全部對得上）；對不上的在 `ToolPayloadLegs.commands` 寫一列——`library create／add／remove／set-kind` 對到 `akashic_libraries` 的 `action=…`，另外 16 個只有 CLI、各寫理由（15 個引 `mcp-cli-parity` 的 CLI-only 表）。對到的 MCP 參數必須有情境**宣告**它，只寫理由不算。
+
+**裁決表讀原始碼**：AkashicMCPTests 已連結 `akashic-mcp` 執行檔模組，再連結 `akashic` 會讓一個 test bundle 帶兩個執行檔模組，預設建置系統（Xcode 27 起是 swiftbuild）下沒有驗過，所以沒有改 `Package.swift`。表的寫法是一格一行的字面值；`WriteGateRulingsTests.testTheTableIsWrittenOneEntryPerLine`（AkashicCLITests，那裡 `@testable import akashic`）釘住「逐行讀出來的（多重集合）＝編譯後的兩張表」。讀法對讀不出來的行報錯，不略過。
+
+## 第一次跑抓到的
+
+- **`akashic_update_entry` 的 `remove_zotero_sources`（#680）沒有情境。** 補上乾跑情境之後，它回應的 `zoteroSourcesRemaining`／`zoteroSourcesRemainingTotal` 不在說明裡——寫進說明；`reimportNote` 是給人讀的一句話（結構化的是各筆的 `reimportEffect`），以 advisory 豁免。
+- **巢狀鍵沒有說明的**：`items[]` 的 `category`／`additions`／`alreadyPresent`／`refused`，`person` 的 `names`／`affiliations`／`verdicts`，`sourcesAdded[]` 的 `origin`／`retrieved`／`mediaType`／`acquisition`／`note`，`nameSegments[]` 的 `action`／`before`／`after`——寫進說明（只寫鍵名加一句意思）。`items[].reason` 是說明這筆為什麼落在它的 category 的一句話，呼叫端依 `category` 分支，以 advisory 豁免。`displayNameChanged` 的 `before`／`after` 由 `nameSegments（action／before／after）` 那一處滿足，沒有另寫（見〈預算〉）。
+- 幾個情境順手改成真的傳它宣告的參數：`akashic_link` 帶 `remove`、`akashic_create_entry` 帶 `isbn`、`akashic_store_source` 帶 `note`、`akashic_libraries` 的 create 帶 `description`、`akashic_add_person` 帶 `openalex`、`akashic_update_venue` 的 add_names 帶 `type`。
+
+## 預算
+
+`tools/list` 從 **51,710** 到 **51,996 bytes**（+286；上限 `StdioE2ETests.toolsListByteBudget` 52,000，**剩 4 bytes**）。為了放進去，`displayNameChanged` 後面原本要寫的「（before／after）」（20 bytes）拿掉了。預算沒有調高（那是使用者的裁決）。
+
+列入的路徑上還有兩個鍵**沒有情境產生、也沒有寫進說明**，守不到：
+
+- `person.unknownFields`（#700 本文點名的那一個）：最短的寫法「／unknownFields」要 16 bytes，超過剩下的 4。
+- `items[].partial`（識別碼部分解析，只發生在 isbn 這類多值欄位）：最短的寫法「、partial 部分解析的值」要 29 bytes。
+
+要守它們，得先從別處省出位元組，或回 #578 重新裁決預算。
+
+## 負控
+
+每一項都是改原始碼、重建、跑測試，再以反向編輯還原並 `cmp` 對注入前的備份（四項皆一致）；判讀前先確認 `Executed N tests` 那一行存在（建置失敗會看起來像通過）。
+
+- **(a) 說明拿掉一個巢狀鍵**：`akashic_person` 的說明刪掉「affiliations／」→ `testEveryPayloadKeyIsDescribedOrExempt` 紅，報「akashic_person：person.affiliations」（Executed 1 test, 1 failure）。
+- **(b) 刪掉一條寫入腿唯一的情境**：刪掉 `akashic_resolve_venues` 的 `drop_venue` 情境 → `testEveryToolParameterIsExercisedOrNamed`（「參數 drop_venue 沒有情境宣告它」）與 `testEveryWriteLegInTheRulingTableHasAPayloadScenario`（「resolve-venues --drop-venue：…沒有情境宣告 drop_venue」）紅；那個情境產生的豁免鍵隨之過期，`testEveryExemptionIsLive` 也紅（Executed 15 tests, 5 failures）。
+- **(c) 裁決表多一條沒有情境的腿**：`legRulings["resolve-people"]` 加 `"--fake-leg": .notGated(…)` → `testEveryWriteLegInTheRulingTableHasAPayloadScenario` 紅（「akashic_resolve_people 的 schema 沒有參數 fake_leg」）；它不是真的 CLI 旗標，`WriteGateRulingsTests` 的兩條也紅（Executed 16 tests, 3 failures）。對到的參數只在 `unexercised` 寫了理由的那一種（`--confirm-tiers` → `confirm_tiers`）由 `testAWriteLegWithoutAScenarioInTheRulingTableGoesRed` 對判定函式直接驗——`WriteGateRulingsTests` 看不到那一種。
+- **(d) 一格改成非字面值的寫法**：`"fmt": .notGated(` 改成 `"fmt": WriteGateRuling.notGated(`（編譯後的表不變）→ 讀法報那一行讀不出來、`ToolPayloadLegs.commands` 的 `fmt` 列過期，`testTheTableIsWrittenOneEntryPerLine` 紅（Executed 2 tests, 3 failures）。
+
+測試裡另有四支對判定函式本身的負控：說明拿掉 `observedAffiliationAt` 時頂層判定不報、巢狀判定報 `people[ref].observedAffiliationAt`；`akashic_update_venue` 的 schema 多一個參數即紅（#675 的形狀）；刪掉 `drop_venue` 的情境兩個判定都紅；裁決表多一條腿、多一個沒有同名工具的寫入命令都紅。
+
+## 誠實邊界
+
+- **情境宣告的參數是宣告。** 情境直接呼叫 `AkashicService`、不經 MCP 的引數解碼：驗得到參數名在真 binary 的 schema 裡，驗不到情境真的傳了它。
+- **覆蓋的單位是參數，不是參數的每一個值。** `akashic_files` 的 `action` 有 list 的情境就算有情境，`use` 仍然沒有；值層只在 `ToolPayloadLegs.commands` 點名的地方檢查（`library add` → `action=add`）。
+- **巢狀鍵的比對是整份說明的任何一處。** 通用字（`key`、`names`、`index`、`note`）會被別處的同一個字滿足——#672 已記的固有限制，對巢狀一樣。
+- **`file add` 在 MCP 面沒有對應的 action**，而 `mcp-cli-parity` 的 `akashic_files` 列把整個 `file` 家族記成 ✅。這一格寫在 `ToolPayloadLegs.commands` 的理由裡，沒有改 parity 表。
+- 兩個新守衛不是零實例守衛（`zero-instance-guards` 不加列）：第一次跑就各有實例（`remove_zotero_sources` 沒有情境、18 個巢狀鍵沒有說明，其中 1 個改以 advisory 豁免）。
 
 ---
 
@@ -599,7 +675,7 @@ git grep -nE '/Users/[A-Za-z]|/home/[a-z]' -- . ':!repos/'
 | `UpdatePerson.updatePerson` | MCP update_person、CLI update-person（進 JSON） | person 的兩份不擋 index 重建，回成功、帶鍵 |
 | `EntryUpdate` 四條腿 | MCP update_entry、CLI update-entry（進 JSON） | 同上（work：rebuild 撞重複時錯誤附報告） |
 | `ZoteroAttachmentCopy.storeOne`（逐筆收容） | CLI copy-zotero-attachments | 不進失敗清單；CLI 末尾 |
-| `renameEntry`、`renamePerson`、`DivergenceResolve`（三處）、`ProvenanceMigration`（逐筆收容）、`IdentifierMigration`、`AuthorizedNameMigration`、`BootstrapPeople` | CLI rename、rename-person、resolve-divergence、migrate-provenance、migrate-identifiers、authorize-names、bootstrap-people | CLI 末尾 |
+| `renameEntry`、`renamePerson`、`DivergenceResolve`（三處）、`ProvenanceMigration`（逐筆收容）、`IdentifierMigration`、`AuthorizedNameMigration`、`BootstrapPeople` | CLI rename、rename-person、resolve-divergence、migrate-provenance、migrate-identifiers、authorize-names、bootstrap-people | CLI 末尾（rename、rename-person 這一格在本節寫下時為假，R1 verify 起才成立——見文末〈R1 verify 之後〉） |
 | `addPerson`、`createEntries`（`writeEntryExclusive`） | MCP add_person／create_entry | 新記錄、沒有 legacy 可搬——碰不到這一格 |
 | App：`AppState.mutate`、`Adjudication` 三處、`AppState.rename` | App | **不變**：沒有開範圍，照舊擲「已寫入……」。App 的單筆編輯沒有報告可以放 |
 
@@ -660,6 +736,17 @@ git grep -nE '/Users/[A-Za-z]|/home/[a-z]' -- . ':!repos/'
 三格都紅，都以位元組備份還原、`cmp` 相同。
 
 守衛面跟著改的測試表（全套測試第一次跑紅的七則，都是新程式碼碰到既有守衛）：`GitSpawnHygieneTests` 的封閉清單加兩個 CLI 測試檔；`ImportZoteroReportSurfaceTests` 的 `uncappedCollections` 具名 `writtenWithLegacyCopy` 不截的理由、`fullReport` 填它；`SanitizationBoundaryTests` 的 Error → 文字入口表跟著 `recordWriteFailure` 改寫；`Server.swift` 的型別完整分支不做 Error → 文字轉換；擲出端 `legacyCopyNotRemoved` 的 detail 在擲出站點逃脫；`reportLines` 的豁免具名 `$0.message`。
+
+## R1 verify 之後
+
+第一輪驗證的處置與負控詳見 `2026-09-30-b22-r1-fixes-705-695.md`。摘要：
+
+- **rename、rename-person 其實沒有涵蓋（兩席 MEDIUM，DA 以真 binary 重現）**：兩者寫完新鍵之後自己 `removeItem` 舊鍵的 legacy 檔，唯讀目錄讓改名以原始錯誤中止、引用沒改寫。上方寫入者表那一列與 `mcp-cli-parity` 的 #705 段對這兩個命令都是假的。現在走 `removeMovedLegacy`，改名做完、legacy 那份進報告；App 的改名照舊擲，但擲的是「已寫入……」。
+- **import 的 rebuild 失敗時報告被錯誤出口截掉（Codex MEDIUM）**：importer 收下的那幾筆改交給分派的範圍（`LegacyCopyLedger.handToEnclosingScope`），放在回應最前面、不截；嵌進錯誤的 payload 不再帶。真 binary 以三十二筆驗過。
+- **錯誤回應把報告放在最前面**（上方〈誠實邊界〉第一條與 `plugin/CHANGELOG.md` 說的「附在訊息末」自此改成「放在最前面」）。讓 index 容忍兩份並存是另一個 issue。
+- **成功回應已帶這個鍵時併進同一個陣列**（先前會把 JSON 變成 JSON 加文字）。
+- **沒有外層範圍時，失敗不再帶走收到的那幾筆**：`ZoteroImporter.run` 與 `LegacyCopyReport.payload` 改經 `LegacyCopyLedger.get`，沒有外層時擲 `LegacyCopyLeftBeforeFailure`（帶著寫了的那幾筆與原本的錯誤）。
+- 說明句名單（13 個工具）仍是手寫的：程式裡沒有「寫既有 work／person 的 MCP 工具」這個分類可以推導，理由在那份 changelog。
 
 ---
 
@@ -846,6 +933,240 @@ DA 席在真實 harness 上做出四個掏空的形狀，全部 rc=0。這一輪
 - `references` 面缺 status 的訊息，離線來源的出路從「離線來源改用 judgement 型」改成與 url 那句相同的「離線來源（本機檔案、掃描檔）改用 judgement 型（statement＋rests_on 指向存檔）」。一份 `Names` 只帶一個出路。
 - status 的範圍檢查在 references 面移到 `rests_on` 的型別檢查之後。兩個都錯時，先報的從 status 變成 rests_on；單一錯誤的訊息不變。
 
+## R1 verify 之後
+
+第一輪驗證的處置與負控詳見 `2026-09-30-b22-r1-fixes-705-695.md`。摘要：
+
+- **帳密檢查可被 grapheme cluster 繞過（兩席 MEDIUM，DA 以真 binary 寫進 store）**：`@` 後面緊跟組合符號、ZWJ 或 VS16 時，Swift 的 `Character` 把兩者合成一個，`contains("@")` 為 false。三個入口共用的 `urlIssue` 改在 Unicode scalar 上切 authority、找 `@`；主機含反斜線另行拒絕。
+- **字元規則**：url 整串拒絕控制字元、格式字元（方向控制、零寬字元）與空白；media type 拒絕這類字元與前後空白。判準與輸出閘同一份（`UnsafeToEmitScalar.contains`）。retrieved 的文法本來就擋這些，補了測試；`+0800` 的訊息改說「偏移要帶冒號」。
+- **「一份寫入契約」的措辭**：共用的是**形狀**函式。「要不要 status」由兩個面各自判定、刻意不同（enrich 的 `provenanceSkipped` 出口與只給 digest 的回顯）；上方〈誠實邊界〉前兩條說的就是這件事，對照表在那份 changelog。`mcp-cli-parity` 三列的 #695 註記同批更正。
+- `plugin/CHANGELOG.md` 的 #674 一節那句「enrich 沒有跟著收緊（#695，待裁決）」後面加上日期與指向 #695 一節的說明。
+
+---
+
+# 2026-09-30 #705、#695 的 R1 verify 修正
+
+R1 verify 六席（requirements、logic、security、regression、devil's advocate、Codex）對 #705 與 #695 的合併清單共 44 列。本檔記兩個 issue 的處置、每一個負控與量測。列號是那份合併清單的列號。兩個 issue 各自的 changelog 末尾有一節〈R1 verify 之後〉，只摘要，細節在這裡。
+
+## #695：enrich 的來源欄位與 references 的形狀
+
+### 改了什麼
+
+- **定界符改在 Unicode scalar 上找（第 6、10 列，security、DA，MEDIUM）。** `RetrievalWriteShape.urlIssue` 用 Swift 的 `Character` 切 authority、找 `@`，而 `Character` 是 grapheme cluster：`@` 後面緊跟組合符號（U+0301）、ZWJ（U+200D）或 VS16（U+FE0F）時兩者合成一個 `Character`，`contains("@")` 為 false。DA 席以真 binary 跑 `akashic enrich --apply`，`https://user:pw@\u{0301}example.org/x` 通過檢查、帳密寫進了 store。這個函式是三個入口共用的（person、venue 的 references 與 enrich 的來源欄位），所以三個面同時失效。現在 authority 從 `unicodeScalars` 切，`@` 在 scalar 上找。帳密的檢查排在字元檢查之前，所以 ZWJ（Cf）那一格說的也是帳密，而不是「格式字元」。
+- **反斜線。** `\` 刻意不當定界符：WHATWG 對 http／https 把它當成 `/`，RFC 3986 不認它。不當定界符時，第一個 `/`、`?`、`#` 之前的任何 `@` 都算帳密，是兩種解析的聯集。主機部分出現 `\` 直接拒絕，不讓 store 留一個兩種解析器讀出不同主機的網址。
+- **控制字元、格式字元、空白（第 19 列，security，LOW）。** url 整串拒絕危險 scalar 與任何空白（RFC 3986 不收空白，要編成 `%20`）。media type 拒絕危險 scalar 與前後空白，內部空白照收（`text/html; charset=utf-8`）。「危險 scalar」用輸出閘的同一份性質 `UnsafeToEmitScalar.contains`（Cc、Cf、Zl、Zp、非 U+0020 的 Zs、Default_Ignorable、私用區、渲染成空白的碼位），不另寫清單。retrieved 的文法本來就逐位元組比到結尾，NUL、換行、空白都過不了，這一輪只加測試釘住。`firstIssue` 多一個 `mediaType` 參數，`Names` 多一個 `mediaType` 名稱，兩個呼叫點同批改。拒絕訊息不回顯原值。
+- **retrieved 的訊息（第 28 列，只改訊息）。** `+0800` 先前就被拒，訊息只寫 `±HH:MM`。現在直接說「偏移要帶冒號：+08:00，不收 +0800」。
+- **enrich 的離線出路（第 18 列）。** 補救句連 `sourceMediaType` 一起點名：digest 加 media type 的提案會被要求 status。
+- **文件（第 38 列，以及「一份契約」的措辭）。** `plugin/CHANGELOG.md` 的 #674 一節那句「enrich 沒有跟著收緊（#695，待裁決）」原句不改，後面加上日期與指向 #695 一節的說明；#695 一節補上這一輪多拒的輸入。`mcp-cli-parity` 三列的 #695 註記補上兩件事：共用的是一個形狀函式，「擷取不齊」的判定兩面刻意不同；venue 列那句「被拒的輸入不變」在這一輪之後不成立。`docs/store-format.md` 兩處補上字元規則。MCP 工具描述沒有加字：tools/list 離預算只剩三百位元組左右，拒絕訊息自己說出是哪一種字元。
+
+### 「一份寫入契約」的實況（第 9、14、25、34 列，沒有改行為）
+
+共用的是**形狀**：status 範圍、url、retrieved、media type 的字元與文法，兩面呼叫同一個函式、說同一句話。「這筆算不算擷取型、要不要 status」由兩個面各自判定，**刻意不同**：
+
+| 形狀 | references（person／venue） | enrich 的來源欄位 |
+|---|---|---|
+| 給了 status，缺 url 或 retrieved | 拒絕（平面 init 要四欄） | 值照補、reference 不寫、理由進 `provenanceSkipped`（#542 R2） |
+| 只給內容 digest | `content` 單獨出現也要 status | `sourceDigest` 單獨給是回顯，不觸發 status（#517） |
+| media type 加 digest | 要 status | 要 status（第 18、32 列：比裁決點名的三個鍵多一個；與 references 對齊，是實作的選擇，待使用者確認） |
+| status 超出 100–599，沒有 url／retrieved | 拒絕 | 拒絕（範圍檢查在「要不要 status」之前；第 34 列指出裁決描述的「值照補」對這一格不成立） |
+
+理由是兩面的輸入不同：enrich 的來源欄位是補值的附帶資訊，摘要提案只帶 digest；references 的每一筆就是那份記錄本身。兩份判準住在兩個呼叫端，是日後最可能再分岔的地方。要合成一份得先裁「enrich 對不齊的來源也拒絕」，那會拿掉 `provenanceSkipped` 這個出口，不在這一輪。
+
+### 測試（#695）
+
+- `EnrichRetrievalShapeTests`（enrich 的核心）：`testAnAtSignFollowedByAnExtendScalarIsStillCredentials`（`@` 後接 U+0301、U+200D、U+FE0F，以及 `token@` 後接 U+0301，都說帳密、不回顯）、`testUnsafeScalarsAndStrayWhitespaceAreRefused`（url 的換行、NUL、內嵌與尾端空白、RLO、ZWSP、反斜線；retrieved 的尾端空白、換行、NUL、`+0800`；media type 的 RLO、前後空白、換行、NUL；內部空白的 media type 照收）。
+- `ReferenceWriteContractTests`（person 與 venue 兩個面）：共用表格多 13 格（三種 `@` 後接 Extend、url 的換行、NUL、尾端空白、RLO、反斜線，media_type 的 RLO、尾端空白、換行，retrieved 的尾端空白與 NUL），每格兩個面都拒絕、零寫入；`testUserinfoIsNeverEchoedInTheRefusal` 多三種 `@` 後接 Extend 的網址；`testRetrievalURLGrammar` 的拒絕清單多 10 個。
+- `EnrichRetrievalShapeServiceTests`：同句表格多四格（三種 `@` 後接 Extend、url 含換行），enrich 的 dry-run、apply 與 person 的 references 說同一句話。
+- 真 binary：`EnrichCLITests.testCredentialsHiddenBehindAnExtendScalarAreRefused`，DA 席那次重現的反面：三種都結束碼 1、整批拒絕、不回顯、零寫入。
+- 開工前的紅：`@` 後接 U+0301 的網址在修改前的函式下沒有任何拒絕（DA 席實測寫進 store）；下面 NC-695-1 把 authority 改回 `Character` 語意，就是修改前的那一行。
+
+### 負控（#695）
+
+反向編輯一行 → 重建 → 跑 `EnrichRetrievalShape|ReferenceWriteContract|EnrichCLITests` → 反向編輯還原、與位元組備份 `cmp` 相同。CLI 那支走真 binary，所以每格都先 `swift build` 再跑。
+
+| # | 反向編輯 | 紅的測試 |
+|---|---|---|
+| NC-695-1 | authority 改回 `afterScheme.prefix(while:)`（`Character` 語意） | 6 支：`EnrichRetrievalShapeTests.testAnAtSignFollowedByAnExtendScalarIsStillCredentials`、`ReferenceWriteContractTests` 的共用表格、`testRetrievalURLGrammar`、`testUserinfoIsNeverEchoedInTheRefusal`、`EnrichRetrievalShapeServiceTests` 的同句測試、`EnrichCLITests.testCredentialsHiddenBehindAnExtendScalarAreRefused`（真 binary）。ZWJ 與 VS16 兩格在這個反向編輯下仍被字元規則擋下，但說的是「格式字元」不是「帳密」，要說帳密的斷言因此紅——三種都紅 |
+| NC-695-2 | url 的字元規則永遠不成立 | 4 支：`testUnsafeScalarsAndStrayWhitespaceAreRefused`、共用表格、`testRetrievalURLGrammar`、服務層同句測試 |
+| NC-695-3 | media type 的檢查永遠不成立 | 2 支：`testUnsafeScalarsAndStrayWhitespaceAreRefused`、共用表格 |
+
+三格都紅，都還原成與備份逐位元組相同。
+
+### 誠實邊界（#695，這一輪新增）
+
+- **不驗日曆（第 28 列）。** `2026-02-31`、`2099-12-31`、`0000-01-01` 都通過：`ISO8601Prefix` 刻意不驗日曆（它也管出版日期，歷史資料裡有這種寫法），retrieved 沿用同一個。擷取時刻一定是真實的近期時刻，理論上可以更嚴；`ISO8601Prefix` 這一輪沒有動。
+- **錯誤的先後與回顯（第 26 列）。** 來源形狀的檢查在 citekey／doi 之前，兩種錯同時在時先報來源形狀。`sourceRetrieved` 的原字串（至多 80 個 scalar）進 `InputError` 的理由，靠消費端在擲出站點逃一次；目前三個消費端（service、CLI、MCP）都逃。`AddOnlyEnrichment.plan` 是 public API，日後不逃的消費端會把控制字元帶到終端。
+- **不相容的收緊（第 9、27 列）。** enrich 缺 status 整批拒絕、person 的 `references: []` 從 no-op 改成拒絕，都是使用者的裁決，`plugin/CHANGELOG.md` 已列。本 repo 內沒有會被拒的既有呼叫端；repo 外的呼叫端與舊版 skill 文字看不到。
+- **IDN 主機裡的 ZWJ／ZWNJ。** IDNA2008 在少數文字的標籤裡允許它們；url 整串拒絕 Cf 會擋下這種主機。上一輪的唯讀量測說 live store 的 33 筆擷取型 url 全是 https、沒有帳密；這一輪沒有重讀 live store，新的字元規則對既有記錄的影響沒有量。
+- **只在寫入面。** 載入既有記錄仍走 `ProvenanceReference.init`，不驗這些字元規則，收緊寫入不會讓既有記錄讀不進來。
+
+## #705：寫了、legacy 拷貝沒刪掉的那一筆
+
+### 改了什麼
+
+- **rename、rename-person 刪舊鍵 legacy 檔那一步走同一個搬移刪除（第 4、11 列，logic、DA，MEDIUM）。** 兩個函式寫完新鍵那一份之後，自己用 `FileManager.default.removeItem` 刪舊鍵的 legacy 檔（`LibraryStore.swift` 的 `renameEntry` 與 `renamePerson`），沒有經過 `removeMovedLegacy`。DA 席在唯讀目錄上實跑：兩個命令都只印 Foundation 的 `couldn’t be removed`、rc=1、沒有 `writtenWithLegacyCopy`；磁碟上新鍵已寫進 `entities/`、舊鍵 legacy 檔還在，引用它的 work、verdict、歧異記錄、library 規則都沒改寫。#705 的寫入者表與 `mcp-cli-parity` 的 #705 段都說這兩個命令「由進入點的範圍涵蓋」，那句話對它們是假的。現在那一步呼叫 `removeMovedLegacy`：範圍內記下、繼續改寫其餘引用，改名做完；已經不在的算成功；範圍外（App 的改名）擲「已寫入……」的 `legacyCopyNotRemoved`，不再是原始錯誤——App 仍會在那裡中止，但訊息說出它寫了。報告具名的是這筆記錄**現在**的鍵，legacy 檔是舊鍵那一份。work 的附記分兩種：一般的寫入兩份共用 citekey（原句不變）；改名時 legacy 那份是舊 citekey，附記改說「兩份共用同一個 id——legacy 那份是改名前的 citekey」（index 的 entries 表以 uuid 為主鍵，同樣撞重複）。兩份文件同批更正。
+- **`akashic_import_zotero` 的 rebuild 失敗時，報告不再被錯誤出口截掉（第 1 列，Codex，MEDIUM）。** importer 自己的範圍收下、放進 `ImportReport`；之後 index rebuild 失敗，服務把整份 payload 嵌進錯誤訊息，而 MCP 的錯誤出口有 200 行／96 KB 的上限。pretty JSON 裡每筆佔七行，三十筆左右就開始被截。分派的範圍什麼都沒收到，補不回來。現在服務在丟錯之前以新的 `LegacyCopyLedger.handToEnclosingScope` 把那幾筆交給外層範圍，並從嵌進去的 payload 拿掉；分派在格式化錯誤之後把人可讀報告放在回應最前面、不截。成功時照舊只在 JSON 的鍵裡，不報兩次。沒有外層範圍的直接呼叫端沒有人可交，照舊帶在 payload 裡。
+- **錯誤回應把報告放在最前面（第 5 列，logic，MEDIUM，部分）。** `reportingWrittenWithLegacyCopy` 對錯誤回應改成「報告、空一行、原本的錯誤」。先前附在末尾：收到 isError 的呼叫端先讀到 `UNIQUE constraint failed`，很可能重試，而兩份並存時重試會被 #631 拒絕。13 個工具共用的說明句 `legacyCopyNote` 從「錯誤時附在訊息末」改成「錯誤時列在訊息前」，字數相同。CLI 本來就把報告印在錯誤之前（stdout 先、stderr 後），不動。**沒有做的一半**：讓 index 容忍兩份並存、work 的寫入因此回成功，是另一個設計問題，由 orchestrator 另開 issue。
+- **成功回應已帶這個鍵時併進同一個陣列（第 15 列，logic，LOW）。** 先前條件是「鍵不存在才加」，鍵已在（`akashic_import_zotero` 的 payload）時落到「附文字」那一格，合法的 JSON 變成 JSON 加一段文字。現在併進既有陣列、依 (kind, key) 重排，回應仍是一份 JSON。同名鍵卻不是陣列（不是這個函式寫的形狀）時不覆寫它，照舊附文字。今天不可達（importer 在 run 之外不寫 entry），是防禦性的。
+- **沒有外層範圍時，失敗不帶走收到的那幾筆（第 17、22、30、36 列）。** `collecting` 在沒有外層、body 擲錯時把收到的原樣回傳，而 `ZoteroImporter.run` 與 CLI 的 `LegacyCopyReport.payload` 都寫 `try result.get()`，失敗時直接擲出、收到的就丟了。現在兩處改呼叫新的 `LegacyCopyLedger.get(_:written:)`：成功回結果；失敗時收到的若已轉交外層（`written` 是空的）原樣擲原本的錯誤，否則擲 `LegacyCopyLeftBeforeFailure`——`underlying` 是原本的錯誤，描述先列報告、再列錯誤。CLI 進入點與 MCP 分派是最外層，自己處理 `written`，錯誤型別與結束碼不變；分派那個「只為型別完整」的 `.failure` 分支也把收到的帶上。`collecting` 的 doc 改寫成實況。新的 struct 進 `SanitizationBoundaryTests` 的 conformer 封閉清單，理由寫在那一列。
+
+### 測試（#705）
+
+- `LegacyCopyLedgerTests`：`testRenameInAScopeFinishesAndRewritesEveryReference`（引用它的 work 改寫、報告具名新 citekey 與舊鍵的 legacy 檔、附記說共用 id）、`testRenameOutsideAScopeSaysItWroteInsteadOfARawError`、`testRenamePersonInAScopeFinishesAndRewritesTheAuthorEdges`、`testWithoutAnOuterScopeAFailureCarriesWhatWasWritten`、`testHandingToTheEnclosingScope`，以及源碼掃描 `testEveryScopeTakesItsResultThroughGet`：每個開收集範圍的檔都經 `LegacyCopyLedger.get` 取結果，例外只有兩個最外層（CLI 進入點、MCP 分派），例外清單要對得上現存的範圍，掃到的範圍至少四個（空掃描不是通過）。
+- `WrittenWithLegacyCopyTests`：`testAnErrorResponseGetsTheSameReportAppended` 釘的是舊行為，改寫成 `testAnErrorResponseLeadsWithTheSameReport`；新增 `testAnExistingKeyIsMergedAndTheResponseStaysJSON`、`testAnImportWhoseRebuildFailsHandsItsLeftoversToTheEnclosingScope`（服務層，照分派的順序重演）、`testWithoutAnEnclosingScopeTheImportErrorStillCarriesThem`。
+- 真 binary（MCP）：`StdioE2ETests.testImportRebuildFailureKeepsEveryLegacyCopyUntruncated`——三十二筆 legacy work（pretty JSON 224 行，超過錯誤出口的 200 行）、`entries/` 唯讀、`akashic_import_zotero`：回應第一行是 `writtenWithLegacyCopy…: 32`、三十二行 `⚠ work「…」` 全在（含最後一筆）、原本的錯誤接在後面、嵌進錯誤的 payload 沒有 `legacyFile`。第 1 列要求的「經真 binary、報告大於錯誤上限」就是這一支。讀回應的期限放寬到 120 秒：每一筆的搬移都問一次 git，第一版四十筆在本機跑了 8.2 秒，逼近預設的 10 秒。`testLegacyCopyLeftSurvivesALaterFailure` 多一個「以 `writtenWithLegacyCopy` 開頭」的斷言。
+- 真 binary（CLI）：`LegacyCopyCLITests.testRenameFinishesAndReportsTheLegacyCopy`、`testRenamePersonFinishesAndReportsTheLegacyCopy`。work 改名之後 index rebuild 撞 `UNIQUE`（兩份共用 id），所以結束碼非零——這是 store 的真實狀態；測試釘住的是引用改寫了、報告在輸出裡。person 改名結束碼 0。
+- `SanitizationBoundaryTests` 的 struct conformer 封閉清單多一列 `LegacyCopyLeftBeforeFailure`（第一次跑全套時紅，是新的型別碰到既有守衛）。
+
+### 負控（#705）
+
+同一個做法：反向編輯 → 重建 → 跑 `LegacyCopyLedgerTests|WrittenWithLegacyCopyTests|LegacyCopyCLITests|StdioE2ETests/test(ImportRebuildFailure|LegacyCopy)`（每格五個 bundle，先確認每個 bundle 的 `Executed N tests` 行都在）→ 反向編輯還原、`cmp` 相同。
+
+| # | 反向編輯 | 紅的測試 |
+|---|---|---|
+| NC-705-a | `renameEntry` 改回 `FileManager.default.removeItem(at: oldLegacy)` | 3 支：store 層的兩支 rename、CLI 的 `testRenameFinishesAndReportsTheLegacyCopy` |
+| NC-705-b | `renamePerson` 同上 | 2 支：store 層的 person rename、CLI 的 `testRenamePersonFinishesAndReportsTheLegacyCopy` |
+| NC-705-c | `importZotero` 不交給外層（條件永遠不成立） | 2 支：服務層的交接測試、真 binary 的 `testImportRebuildFailureKeepsEveryLegacyCopyUntruncated`（35 個斷言：報告被截、三十二筆裡後面的都不在）——這一格也是「修改前會紅」的證據 |
+| NC-705-d | 錯誤回應改回附在末尾 | 3 支：`testAnErrorResponseLeadsWithTheSameReport`、真 binary 的兩支（開頭斷言） |
+| NC-705-e | 既有陣列不併（落到附文字） | 1 支：`testAnExistingKeyIsMergedAndTheResponseStaysJSON` |
+| NC-705-f | `LegacyCopyLedger.get` 一律擲原本的錯誤 | 1 支：`testWithoutAnOuterScopeAFailureCarriesWhatWasWritten` |
+| NC-705-g | `ZoteroImporter.run` 改回 `try result.get()` | 1 支：源碼掃描 `testEveryScopeTakesItsResultThroughGet`（這條路徑沒有行為測試：`runCollected` 在第一次寫入之後沒有會擲錯的步驟，造不出來） |
+| NC-705-h | 改名的附記改回「兩份共用同一個 citekey」 | 2 支：store 層與 CLI 的 rename |
+
+八格都紅，都還原成與備份逐位元組相同。
+
+### 仍未處理（沒有改行為）
+
+- **第 2、3、35 列（work 的報告落在錯誤那一側；App 沒有範圍）**：orchestrator 另開 issue（index 容忍兩份並存；App 在哪裡顯示「寫了但留下兩份」）。
+- **第 7、41 列（resolve-divergence 合併失去擲錯即停）**：DA 實測 keeper 在 legacy 時合併在任何寫入之前就具名拒絕，keeper 寫入走不到這一格；其餘寫入本來就逐筆收容。沒有改。
+- **第 8 列（寫入者表多數沒有測試）**：這一輪補了 rename、rename-person（store 層與真 binary 各兩支）；其餘寫入者（resolve-venues、resolve-organizations、update-entry 四條腿、import-wos、DivergenceResolve、migrate-*、authorize-names、bootstrap-people、library）仍是靜態推論。它們都經 `writeEntry`／`writePerson` → `removeMovedLegacy`，而那一格的行為有測試；沒有測試的是各自的報告接線。
+- **第 12、16 列（「同一趟稍早已寫入這一筆」只有 importer 會說）**：其他多階段寫入者對同一筆的第二次寫入仍給泛用的「兩份並存」拒絕。DA 實測 resolve_people 的 reject＋apply 同呼叫時 apply 腿被既有的 unlocatable 閘具名拒絕，回應帶頂層 `writtenWithLegacyCopy`，不是新的錯亂。
+- **第 13 列（13 個工具的說明句名單是手寫的）**：沒有加推導式的測試。程式裡沒有「會寫既有 work／person 的 MCP 工具」這個分類：`WriteGateRulings` 是 CLI 葉命令的閘裁決，「寫 store」的集合比這個分類大（`add_venue`、`update_venue`、`record_divergence`、`dismiss_divergence`、`store_source`、`add_person`、`create_entry`、`add_organization` 都寫 store，卻不寫既有的 work／person 或只建新記錄），MCP 工具與 CLI 命令的對應只寫在 `mcp-cli-parity` 的表裡。推導出來的名單要嘛要求在說錯話的工具上加這句，要嘛需要一份手寫的排除清單——那就是把同一份手寫名單換個地方。changelog 那句「新的寫入工具不必記得接它」只對行為成立，對說明句不成立：新的寫入工具要記得加 `legacyCopyNote` 並加進 `testWriterToolDescriptionsNameWrittenWithLegacyCopy` 的名單。
+- **第 20、23 列（`writtenWithLegacyCopy` 不設上限）**：沿用 writeFailed 不截的先例。成因多半是整個目錄唯讀，所以會整批出現、每筆的 detail 幾乎相同；MCP 回應大小因此由 store 狀態決定。這一輪讓 import 那一格從「會被截」變成「不截」，方向是更大；要不要改成依原因分組或設位元組預算，留給 orchestrator。
+- **第 24、37 列（person 的 legacy 拷貝回成功、結束碼 0）**：裁決 (a) 的必然結果。CLI 文字輸出末尾多幾行、`--json` 命令多一個鍵；自動化只看結束碼時看不到，而下一次寫同一筆會被 #631 拒絕。沒有另寫 stderr。
+- **第 21 列（範圍擴大）**：`removeMovedLegacy` 的 ENOENT 算成功對 App 也生效，App 在「legacy 已被別的程序刪掉」這一格不再擲錯。行為合理，記在這裡。
+- **第 39、44 列（tools/list 位元組）**：見〈量測〉。
+
+## 量測
+
+- **完整套件**（`swift test --build-system native`，兩個 issue 的修改都在的樹上跑一次）：4,419 支，0 失敗、1 支 skip（單一 bundle `AkashicKitPackageTests.xctest`）。建置加 `-warnings-as-errors` 通過。
+- **守衛**：`run-guards.sh` rc 0（parity 表 MCP 34、CLI 56、橫切 2；zero-instance 裁決表 72 列）。
+- **tools/list**：51,710 bytes，改前也是 51,710（預算 52,000，剩 290）。改動只有 `legacyCopyNote` 那一句，字數相同；「改前」是把那一句反向編輯回去、重建 `akashic-mcp` 之後實量的，量完還原、`cmp` 相同。量法同 `StdioE2ETests.testToolsListResponseStaysWithinByteBudget`：真 binary 送 initialize 與 tools/list，數回應那一行的位元組。R1 verify 第 39、44 列估合併後剩 383、實量 51,711；這裡的 51,710 是在 main（`315515ed`）上量的。
+- **live store**：這一輪沒有讀（任務限制）。兩個 issue 的收緊都只在寫入面，既有記錄的載入不受影響。
+
+---
+
+# 2026-09-30 #703 R1 verify 之後：記憶體真的有界、新連結不連判不出來的存檔、放上位址的退路、殘留暫存檔可見
+
+#703（`sources/` 單份上限、SHA-256 逐塊、補存時比對既有 blob）的 R1 verify 有兩個 HIGH 與一串 MEDIUM／LOW。本輪逐則處理；finding 編號是那份 verify 報告的編號。
+#703 的主 changelog（`2026-09-30-sources-size-cap-streaming-hash.md`）被推翻的幾句已在原處劃掉並指到這裡。
+
+## 1. 「逐塊」沒有讓記憶體有界（第 2、8 則，HIGH／MEDIUM）
+
+**成立。** `FileHandle.read(upToCount:)` 回的是 autoreleased 的 NSData。CLI 與同步的呼叫端沒有外層的 autorelease pool 會排水，所以每一塊都留到行程結束。先前唯一的證據是 `testDigestAndCopyNeverAskForMoreThanOneChunk`，它證的是「每次只要一塊」，量不到「留住了幾塊」。
+
+**修法**：`LibraryStore.pump`（全樹唯一的讀取迴圈；`contentDigest(reading:)`、`storeSource(contentsOf:)` 的兩遍、`checkStoredBlob`、`copy-zotero-attachments` 計畫時的 digest 都經它）每一塊包一個 `autoreleasepool`，讀、交給 `body`（寫暫存檔、更新 hasher）、釋放都在裡面。逐一查過其餘讀內容的路徑：`Sources/` 裡對 source 內容的讀取都經 `pump`；`ZoteroStorageFile.openVerified` 只開檔不讀。
+
+**量測**（真 binary、`/usr/bin/time -l` 的 `maximum resident set size`，檔案是真的寫出來的位元組）：
+
+| | 1 MiB 的檔 | 128 MiB 的檔 | 差 |
+|---|---|---|---|
+| 改動前（main 315515ed 建出的 binary，手動量） | 17,154,048 | 284,557,312 | 約 2.1 倍檔案大小 |
+| 改動後（手動量） | 16,089,088 | 18,284,544 | 約 2 MB |
+| 改動後（`SourceIntakeMemoryCLITests`） | 17,170,432 | 18,317,312 | 1,146,880 |
+
+`copy-zotero-attachments --apply`，三個 48 MiB 的附件對一個 1 MiB 的附件（`SourceIntakeMemoryCLITests`）：改動後 28,016,640 → 31,981,568（差 3,964,928）；把 `pump` 改回原樣的負對照 29,736,960 → 483,344,384（差 453,607,424，約合計的 3 倍，跨檔累積）。
+
+**新測試** `Tests/AkashicCLITests/SourceIntakeMemoryCLITests.swift`：兩支，門檻是差值小於檔案（或附件合計）大小的一半。**為什麼是子行程**：測試行程自己的 heap、先前測試留下的常駐頁、XCTest 包在每支測試外的 autorelease pool 都會混進行程內的量測，`/usr/bin/time -l` 報的是那一個子行程自己的 `ru_maxrss`；減掉同一個命令存 1 MiB 的基準，差值才是隨大小成長的那一段。`CLITestHarness` 多一個 `runMeasuringPeakRSS`，環境與 `run` 共用同一個函式（`childEnvironment`，#101 的單一入口不變）。
+
+改掉的說法：`docs/store-format.md` §sources、`plugin/CHANGELOG.md` 的 #703 一節、`zero-instance-guards` 第 72 列（情形欄與理由欄）、`mcp-cli-parity` 的 `akashic_store_source` 列、程式註解（`SourceChunks.swift`、`SourceStore.swift`、`AkashicService.swift`、`ZoteroAttachmentCopy.swift`）。
+
+## 2. 新連結只擋 `.mismatch`（第 1、4、6、19、24 則，HIGH／MEDIUM／LOW）
+
+**成立**（三席以真 binary 重現：位址上是目錄時乾跑「要複製 1 個檔」、實跑「已複製 1 個檔」、rc 0、work 連上、index 多一列，位址上仍是空目錄）。
+
+**修法**：`ZoteroAttachmentCopy.swift` 計畫段的新連結分支改成窮舉的 `switch`：只有 `.absent` 與 `.matches` 往下走；`.mismatch` 照舊列在 `storedBlobMismatch`；`.notRegularFile` 與 `.unreadable` 具名略過為 `localCopyUnverifiable`，並從這筆 work 的 `linked` 集合拿掉（同一筆內內容相同的另一個附件照樣自己比、自己列）。`localCopyUnverifiable` 這一格改成兩種情形共用：原因字串的開頭說是「已連過」還是「要新連」，CLI 的說明不再寫死「已連過」。
+
+**新測試**（`ZoteroAttachmentCopyTests`）：新連結遇到目錄、懸空 symlink、chmod 000 的存檔各一支，斷言乾跑不預告要複製、實跑 work 檔位元組不變、index 零列、具名略過且原因以「要新連」開頭。
+
+## 3. 同一筆內內容相同的第二個附件（第 11、16 則，LOW）
+
+**成立**（已連過的那一路：第一個列為內容不符、第二個進「已連過」，同一份輸出兩句互相矛盾）。
+
+**修法**：已連過的重複附件先收起來，等第一個的結果出來再跟著走——第一個做完（已連過、要補存、要補記）就是已連過（補存只做一次，#606 R2 的既有契約，`testSameContentAttachmentsOnALinkedWorkAreRestoredOnce` 照舊綠）；第一個內容不符就也列在內容不符；第一個判不出來就以同一個原因具名略過。新連結那一路的重複本來就各自比（`linked.remove`），DA 第 41 則指出它會把同一個存檔列兩次——那是逐個附件列，兩個 Zotero 路徑各一行，保留。
+
+**新測試**：已連過的兩個重複附件、存檔被截短（兩個都列在內容不符）與位置上是目錄（兩個都具名略過）。
+
+## 4. 暫存檔路徑不在整批的前置裡（第 3、17、21 則，MEDIUM／LOW）
+
+**成立**：`preflightStoreSource` 只問 blob 路徑與 `index.jsonl`，暫存檔路徑只在 `writeBlob` 裡問。只排除 blob 名、沒排除暫存名的規則下，乾跑說可以，實跑寫完前面幾筆才在後面一筆的暫存路徑被拒。
+
+**修法**：暫存檔名只有一個形狀（`LibraryStore.temporaryBlobName(digest:token:)`，新檔 `SourcePlacement.swift`）。`preflightStoreSource` 多問 `sources/<xx>/<暫存檔名>`；`copy-zotero-attachments` 在計畫時替每個要存的 digest 產一個 token，預演與實跑（`storeSource(contentsOf:…temporaryToken:)`）用同一個——預演問的就是實跑會建立的那條路徑。`writeBlob` 寫入當下的重驗照留。位址上已有東西時實跑不建暫存檔，預演仍然問（偏嚴）。
+
+**新測試**：`testPreflightAsksAboutTheTemporaryPathToo`（單檔）；`testATemporaryPathThatIsNotExcludedRefusesTheWholeBatchBeforeAnyWrite`（兩筆 work、兩個分片，第一個分片整個排除、第二個只排除 blob 名——乾跑預告拒絕，實跑擲錯，兩個 blob、index、兩個 work 檔都沒動）。
+
+## 5. `RENAME_EXCL` 在 exFAT／FAT32 上不支援（第 5、9、12、33 則，MEDIUM／INFO）
+
+**成立。** 本輪在 scratch 磁碟映像上實測（`hdiutil create -fs ExFAT`／`MS-DOS`）：兩者的 `renamex_np(RENAME_EXCL)` 與 `link(2)` 都回 `ENOTSUP`（45），一般的 `rename(2)` 可以。SMB／NFS 沒有測。
+
+**修法**（`SourcePlacement.swift` 的 `placeTemporaryBlob`，三條路依序，每一條都不覆寫位址上已有的東西）：
+
+1. `renamex_np(RENAME_EXCL)`。`EEXIST`＝別人先放了。
+2. 回 `ENOTSUP`／`EOPNOTSUPP`／`EINVAL` → `link(2)`＋刪掉暫存名（同樣排他）。
+3. 也回 `ENOTSUP`／`EOPNOTSUPP`／`EPERM` → `lstat` 確認位址上沒有東西，再一般 `rename(2)`。
+4. 走不通時具名擲出：「這個檔案系統不支援排他改名與 hard link（errno 45，Operation not supported；…），一般改名也失敗（…）」。其他 errno 不退，直接具名（說出是哪一個系統呼叫）。
+
+三個系統呼叫收在 `LibraryStore.BlobPlacement`，測試以它注入失敗（不需要真的 exFAT 卷）。另外以建好的 binary 在兩個映像上各跑一次 `store-source`：兩次都存進去、位元組 `cmp` 相同、重跑冪等、沒有殘留暫存檔。
+
+**新測試**：退到 link、退到一般改名、退到一般改名之前位址上被放進東西（不覆寫）、三條都失敗（具名、零寫入、不留暫存）、`RENAME_EXCL` 的其他 errno 不退。
+
+**第 33 則（security 席）建議不加退路**，理由是 `no-compat-fallback`。不採：那條規則的適用範圍是「為了讀舊資料而保留的相容路徑」的封閉三類（缺欄位的推導、舊欄位名的別名、舊目錄佈局的回退搜尋），依檔案系統能力選擇放置方式不是其中任何一類，而那條規則明寫不得依性質相似類推第四類。退路執行時不另外告知使用者（寫進去的內容與位址都一樣）；它的存在與第三條的競態寫在這裡與 `docs/store-format.md`。
+
+## 6. 中斷的存檔留下的暫存檔（第 13、18、22、23 則，LOW）
+
+**成立**（regression 席：240 MB 的檔複製到一半 `kill -9`，留下 118,489,088 bytes，doctor 一切如常）。
+
+**修法**：`auditSourceIndex` 認得 `temporaryBlobName` 的形狀，放進新欄 `strayTemporaryFiles`（路徑與 lstat 大小，依路徑排序），不算孤兒 blob。三面讀同一份：CLI `doctor` 在「sources 一致性」下逐行 ⚠（至多 20 行，其餘一句概括）；MCP `akashic_doctor` 的 `sources` 多 `strayTemporaryFiles`（至多 20 筆）與 `strayTemporaryFilesTotal`；App 側欄多一格計數。計入 `StoreHealth.hasFindings`。**只報不刪**：它與一個正在進行的存檔在磁碟上完全相同；以年齡判斷是猜（慢磁碟上一份 256 MiB 要寫多久沒有上界），猜錯會刪掉別人正在寫的暫存。訊息請人先確認沒有 `store-source`／`copy-zotero-attachments` 在跑。
+
+這是一個零實例的新守衛：`zero-instance-guards` 第 73 列（2026-09-30 唯讀量測 live store：0 個），量測段與「各列共通的東西」同批加。
+
+**新測試**：`testAStrayTemporaryFileIsReportedWithItsSizeAndLeftInPlace`、`SourcesStrayTemporaryCLITests`（真 binary 的 `doctor` 印出路徑與大小、檔案還在）、`testTheTemporaryNameShapeIsRecognized`（FAT 卷上 macOS 寫的 `._` 檔不算）。
+
+## 7. 上限寫 256 MB、實為 256 MiB（第 30 則，INFO）
+
+`sourceCapDescription` 改成 `268435456 bytes（256 MiB）`；CLI help、MCP `akashic_store_source` 的描述（多 1 byte）、`docs/store-format.md`、`plugin/CHANGELOG.md`、規則檔（`lossless-intake`、`mcp-cli-parity`、`two-kinds-of-edits`、`zero-instance-guards` 第 72 列）、程式註解同批改。裁決原話「上限 256 MB」照引（`SourceStore.swift` 的常數註解、規則檔都標明是原話）。#703 主 changelog 的標題與正文是當時的記錄，不改。
+
+## 8. 記錄、不改行為的兩則
+
+- **第 20 則：`store-source` 碰到位址上已有東西時不比對。** 維持 #703 的裁決範圍（第三件只及於 `copy-zotero-attachments`），行為不變。代價寫清楚：`store-source` 重存一份內容、而位址上是被截短或換掉的 blob 時，回條是成功（只有 `bytesWritten: false` 這個旁證），index 會記一條取得記錄，壞的 blob 因為「內容定址、不覆寫」留著；`copy-zotero-attachments` 會把它列為內容不符，`store-source` 不會。
+- **第 34 則：上限「對外沒有入口能改」只對 CLI／MCP 成立。** `storeSource(_:provenance:limit:)` 與 `storeSource(contentsOf:…limit:)` 的 `limit` 是公開參數，同一個行程裡的 Swift 呼叫端可以傳更大的值；`akashic_store_source` 以呼叫端給的路徑開檔（沒有 `O_NOFOLLOW`，會跟隨 symlink），能讀到行程讀得到的任何檔。兩者與 #703 之前（`Data(contentsOf:)`）的能力相同。
+
+## 放上位址的誠實邊界（本輪新增）
+
+- **第三條退路不是原子的**：`lstat` 與 `rename(2)` 之間別的行程放進同一個位址的東西會被取代。兩邊的內容都經過兩遍 digest 驗證、位址是內容的 digest，所以取代的是同一份內容；唯一的例外是那一瞬間有人放進一份**錯的**內容——它會被這一份對的取代。exFAT／FAT32 上只有這一條可用。
+- **`link(2)` 成功之後刪暫存名失敗**：位址上的那一份不受影響，暫存名留著，doctor 會把它報成殘留的暫存檔。
+- **`EINVAL`（`renamex_np`）與 `EPERM`（`link`）當成「不支援」是依手冊與其他系統的慣例，沒有實測**；只有 `ENOTSUP` 在 exFAT／FAT32 上實測過。
+
+## 負對照（反向編輯 → 紅 → 以備份還原、`cmp` 確認；runner 先驗 `Executed N tests` 那一行再數失敗）
+
+| 反向編輯 | 跑的測試 | 結果 |
+|---|---|---|
+| `pump` 改回不包 autorelease pool | `SourceIntakeMemoryCLITests`、`SourceIntakeStreamingTests`（24 支） | 2 支紅：兩支記憶體測試（差 267,485,184 與 453,607,424 bytes） |
+| 新連結改回只擋 `.mismatch` | `ZoteroAttachmentCopyTests`（37 支） | 3 支紅：目錄、懸空 symlink、讀不到 |
+| 重複附件改回一律算已連過 | `ZoteroAttachmentCopyTests`（37 支） | 2 支紅：內容不符、判不出來 |
+| `preflightStoreSource` 拿掉暫存路徑 | `ZoteroAttachmentCopyTests`、`SourceIntakeStreamingTests`（59 支） | 2 支紅：單檔預演、兩筆整批 |
+| 拿掉放上位址的退路（非 `EEXIST` 一律擲出） | `SourceIntakeStreamingTests`（22 支） | 4 支紅：三條退路與「三條都失敗」的訊息 |
+| audit 不收暫存檔 | `SourceIntakeStreamingTests`、`SourcesStrayTemporaryCLITests`（23 支） | 2 支紅：audit 與 CLI doctor |
+| `sourceCapDescription` 改回 `MB` | 四個含上限訊息的套件（43 支） | 4 支紅 |
+
+每一格都重建之後才跑（`swift build --build-tests`；建置失敗會中止、不讀舊的測試結果）。
+
+## 測試與守衛
+
+新增：`SourceIntakeMemoryCLITests`（2 支）、`SourcesStrayTemporaryCLITests`（1 支）、`SourceIntakeStreamingTests` 8 支（放上位址 5、預演 1、暫存檔名形狀 1、殘留報告 1）、`ZoteroAttachmentCopyTests` 6 支。`GitSpawnHygieneTests` 的登記清單加 `SourceIntakeMemoryCLITests.swift`（它為 `--apply` 先 commit fixture，剝除 `GIT_*`）。
+
+全套（`swift test --build-system native -Xswiftc -warnings-as-errors`）：4,421 支，1 支跳過（既有的權限條件），2 個失敗都在 `GitSpawnHygieneTests.testEveryGitSpawnScrubsGitEnvironment`——新測試檔 spawn git 而未登記、也還沒用 `scrubbedGitEnvironment` 這個名字；補上後該套件與記憶體測試重跑全綠。守衛（`.githooks/run-guards.sh`）rc=0，zero-instance 裁決表 73 列、規則檔的「實測」全部有時間錨。
+
 ---
 
 # 2026-09-30 GitHub Actions 釘到 commit SHA（#706）
@@ -881,6 +1202,101 @@ R1 ensemble 沒有 HIGH、MEDIUM；這一輪處理五則 LOW：
 - 測試檔頭寫明它只擋形狀：SHA 是否屬於上游、版本註解是否對得上，要連網，由更新程序核對。
 
 誠實邊界補一條：repo 的 `sha_pinning_required` 是 false（R1 security 第 39 則讀到），釘 SHA 目前只靠這支測試與 review，沒有伺服器端強制；要不要開是 repo 設定，本次沒有動。
+
+---
+
+# 2026-09-30 已知缺口清單的 issue 號不收 `#0`；零實例列的自證 grep 改 `LC_ALL=C`（#710）
+
+#689／#690 R3 verify 留下的兩個 LOW。
+
+## 已知缺口清單的 issue 號（#710 第 1 項）
+
+`.githooks/acknowledged-ci-gaps.txt` 第三欄原本以 `\A#[0-9]+\z` 驗格式，`#0`、`#0000` 與任意長的數字都收，「每一條附 issue 號」可以用占位字串滿足。
+
+- `TriggerCoverage.swift` 的 `acknowledgedCIGaps()` 改用 `\A#[1-9][0-9]{0,6}\z`：不以 0 開頭、至多 7 位。訊息改成「第三欄是 #<issue>：不以 0 開頭、至多 7 位」。
+- 7 位是寬鬆的上限，不是量出來的界線：2026-09-30 本 repo 最大的 issue 號是 710（`gh issue list --state all --limit 1 --json number`）。它只擋得住明顯的占位，`#1`、`#999` 照收。
+- 清單檔頭與 doc comment 各補一句，寫明只驗形狀、不查 issue 存不存在。
+
+邊界輸入（以同一條 regex 在 `NSRegularExpression` 上逐一比對）：
+
+| 輸入 | 結果 |
+|---|---|
+| `#0`、`#0000`、`#01` | 不收 |
+| `#1`、`#690`、`#1234567` | 收 |
+| `#12345678` | 不收（8 位） |
+| `#690\r`、`#６９０`（全形）、`690`、`# 690` | 不收 |
+
+### 新增的負控格
+
+`trigger-coverage-mutations` 從 49/49 到 52/52。三格的形狀與 R2 的「第三欄寫 `TODO`」那格相同：拿掉 `census-parity.yml` 的 `Sources/**`，兩支讀整個 `Sources/` 的守衛列進清單、兩行寫同一個占位號。被收下的話兩條缺口都會被當成已知缺口放過（rc=0）。
+
+| 格 | 第三欄 | 預期 |
+|---|---|---|
+| `#0` | `#0` | rc=1，兩行格式不對，兩條缺口照報 |
+| `#0000` | `#0000` | 同上 |
+| 8 位數 | `#12345678` | 同上 |
+
+一種占位一格，不合成一格：「`#0` 收、`#0000` 不收」與反過來兩種改壞法都寫得出來（M3、M4）。合成一格（一行 `#0`、一行 `#0000`）時只有一行被收，rc 仍是 1，而兩條訊息都在（`⊘` 行也含那段文字），那一格會照綠。
+
+### 負對照
+
+先加格、後改 regex。每個 mutant 在工作樹裡改 `TriggerCoverage.swift` 那一個字串、`swift build --product akashic-guards`、跑 `.build/debug/akashic-guards trigger-coverage-mutations`，再以反向編輯還原，並以 `cmp` 對事先存下的副本確認逐位元相同。四個 mutant 紅的格各不相同，所以每次都是重編過的 binary 在跑。
+
+| mutant | 第三欄的 regex | 結果 |
+|---|---|---|
+| M1（改前的寫法） | `\A#[0-9]+\z` | 49/52，三格新格全紅（rc=0，缺口被放過） |
+| M2 | `\A#[1-9][0-9]*\z`（不設上限） | 51/52，只有 8 位數那格紅 |
+| M3 | `\A#(?:0\|[1-9][0-9]{0,6})\z` | 51/52，只有 `#0` 那格紅 |
+| M4 | `\A#(?:0{2,}\|[1-9][0-9]{0,6})\z` | 51/52，只有 `#0000` 那格紅 |
+
+還原後重編：52/52，`trigger-coverage` 對工作樹 rc=0。
+
+## 零實例列的自證 grep（#710 第 2 項）
+
+零實例列的量測以 `grep -a -q '<中文字串>' <binary> && akashic validate 2>&1 | grep -c …` 先確認 binary 有那條檢查。macOS 的 `/usr/bin/grep`（BSD grep 2.6.0）在 UTF-8 locale 下對 binary 比不到中文，照抄的人會把新 binary 讀成舊 binary。
+
+### 實測（2026-09-30，這一輪建的 `.build/debug/akashic`）
+
+```bash
+LANG=en_US.UTF-8 /usr/bin/grep -a -q '死 verdict' .build/debug/akashic; echo $?            # 1
+LANG=en_US.UTF-8 LC_ALL=C /usr/bin/grep -a -q '死 verdict' .build/debug/akashic; echo $?   # 0
+```
+
+同一個 binary 以 `grep -a -c` 量：`死 verdict` 不設 `LC_ALL` 印 0、設了印 3；`沒有合併管線` 0 與 2；`person／organization 的記錄檔逼近讀取上限` 0 與 1；`附加 Zotero 來源沒記 library_id` 0 與 1；`重複的判定記錄` 0 與 2。純 ASCII 的 `library_id` 在 UTF-8 locale 下照樣找得到（rc=0），問題只在多位元組字串。`&&` 後面那個 `grep -c` 讀的是 `validate` 的文字輸出，UTF-8 locale 下正常（兩行含 `死 verdict` 的文字印 2）。
+
+### 改了哪些
+
+列舉方式：`grep -n 'grep -a' .claude/rules/zero-instance-guards.md`，另以 `grep -rnE 'grep [^|]*(\$\(command -v|\.build/debug/|~/bin/)'` 掃整棵樹（排除 `.build/`、`repos/`、`changelog/`）的 `.md`、`.sh`、`.swift`、`.yml`。對 binary 比中文的自證只在 `zero-instance-guards.md`，共 7 處，第 71 列那 2 處本來就有 `LC_ALL=C`，其餘 5 處加上：
+
+| 位置 | 字串 |
+|---|---|
+| 第 13 列量測段 | `死 verdict` |
+| 第 24 列量測段 | `沒有合併管線` |
+| 第 31 列量測段 | `person／organization 的記錄檔逼近讀取上限` |
+| 第 56 列量測段 | `附加 Zotero 來源沒記 library_id` |
+| 第 56 列的表格格子（理由欄的「觸發條件可檢查」） | 同上 |
+
+- 第 56 列量測段描述自證閘的那一句（「前綴的 `grep -a -q … &&` 是自證閘」）一併改成 `LC_ALL=C grep -a -q … &&`。
+- 第 13 列是自證的正典（其餘各列寫「同第 13 列的自證」），量測段補一句 `LC_ALL=C` 不能省的理由與上面的實測。
+- 第 70 列量測段的負控計數補上本輪的 52/52（2026-09-30 R2 的 49/49 保留）。
+
+把改過的 4 個不同的閘從規則檔抽出來、`"$(command -v akashic)"` 換成這一輪的 binary，在 `env -i PATH=/usr/bin:/bin LANG=en_US.UTF-8 /bin/zsh -c` 裡跑：加 `LC_ALL=C` 的四個 rc=0，拿掉 `LC_ALL=C` 的四個 rc=1。
+
+負對照（閘不是對什麼都成立）：同樣四個 `LC_ALL=C grep -a -q` 對 `/bin/ls` 全部 rc=1。PATH 上那支 2026-09-25 建的 `akashic` 是真的舊 binary：`死 verdict` rc=0、`附加 Zotero 來源沒記 library_id`（#679，2026-09-29 才加）rc=1，閘分得出它比 #679 舊；不加 `LC_ALL=C` 時兩個都是 rc=1。
+
+## 驗證
+
+- `swift build --build-system native -Xswiftc -warnings-as-errors`：通過。
+- `swift test --build-system native`：`Executed 4404 tests, with 1 test skipped and 0 failures`。
+- `bash .githooks/run-guards.sh`：rc=0（`trigger-coverage-mutations` 52/52）。
+
+## 誠實邊界
+
+- **沒有記錄列管當時的缺口大小。** issue 的 Expected 1 說「考慮把當時的未覆蓋數寫進條目，變大時要求重新確認」。那要把清單從三欄改成四欄、改掉每一格既有負控的注入，還要先定義「缺口大小」——宣告範圍裡未覆蓋的檔數會隨新增檔案變動，不只隨 CI 的覆蓋變動。不是一行的事，這一輪沒做；缺口變大時 rc 仍為 0。
+- **issue 號只驗形狀。** `#1`、`#999` 照收，issue 存不存在、還開不開著不查（守衛離線跑），那一半仍靠第 70 列的觸發條件。
+- **issue 點名的第 15、28 列沒有改**：它們的量測只有 `akashic validate 2>&1 | grep -c …`，寫著「同第 13 列的自證」卻沒有 `grep -a -q` 閘，沒有東西可加 `LC_ALL=C`。同樣只寫「同第 13 列的自證」而沒有閘的列還有很多（第 17、23、25–27、33–36、40、42、46、47 列等），補閘不在本 issue。
+- 歷史 changelog 裡的同型寫法（例如 `changelog/2026-09-11-venue-authorize.md` 的 `grep -a -c '<這輪新加的字串>' .build/debug/akashic`）是當時的紀錄，沒有改。
+- 第 56 列表格格子裡的指令也改了。那是一條可照抄的量測指令，不改的話同一列會留一份讀錯的副本；表格的列數、裁決與理由都沒動。
 
 ---
 
