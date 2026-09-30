@@ -3,6 +3,16 @@
 
 - [全部（單頁）](Changelog)
 
+**2026-10**
+
+- [2026-10-01 Zotero 匯入新建的條目與另一筆共用 DOI 時照建，並記一筆歧異提名（#611）](2026-10-01-zotero-import-doi-nomination)
+- [2026-10-01 akashic-verify-venue 的第 4 源改照 web-access.md 經 safari-browser 讀（#692）](2026-10-01-verify-venue-reads-publisher-page)
+- [2026-10-01 venue 的 `authorized` 有了撤回面：`update-venue --unauthorize`（#559）](2026-10-01-venue-unauthorize)
+- [2026-10-01 organization 的 `authorized` 有了寫入面：`update-organization`（#557）](2026-10-01-update-organization-authorize)
+- [2026-10-01 公開 repo 的工作樹不再帶私有識別資訊（#693）](2026-10-01-public-repo-private-identifiers)
+- [2026-10-01 `bootstrap-venues` 建檔不再寫 `authorized`（#563）](2026-10-01-bootstrap-venues-no-authorized)
+- [2026-10-01 App 的寫入留下 legacy 拷貝時算成功，另以側欄提示列出要清的檔（#708）](2026-10-01-app-legacy-copy-notice)
+
 **2026-09**
 
 - [2026-09-30 import-zotero 的「已覆寫／已拿掉」清單只記寫進去的那一筆（#702）](2026-09-30-zotero-report-after-write)
