@@ -7,10 +7,17 @@
 
 - [2026-10-01 Zotero 匯入新建的條目與另一筆共用 DOI 時照建，並記一筆歧異提名（#611）](2026-10-01-zotero-import-doi-nomination)
 - [2026-10-01 akashic-verify-venue 的第 4 源改照 web-access.md 經 safari-browser 讀（#692）](2026-10-01-verify-venue-reads-publisher-page)
+- [2026-10-01 `akashic-verify-venue` 加「對外形」步驟：查證確立正式刊名時指定或確認 `authorized`，按需判定（#566）](2026-10-01-verify-venue-authorize-step)
 - [2026-10-01 venue 的 `authorized` 有了撤回面：`update-venue --unauthorize`（#559）](2026-10-01-venue-unauthorize)
 - [2026-10-01 organization 的 `authorized` 有了寫入面：`update-organization`（#557）](2026-10-01-update-organization-authorize)
 - [2026-10-01 公開 repo 的工作樹不再帶私有識別資訊（#693）](2026-10-01-public-repo-private-identifiers)
+- [2026-10-01 #700 R1 verify 之後：四個點名的鍵有情境、鍵名比對收緊、`file add` 進 parity 表](2026-10-01-payload-guard-r1-fixes)
+- [2026-10-01 名字分類的判定面一律留判定記錄；store format 22（#564）](2026-10-01-name-classification-judgement)
+- [2026-10-01 同一筆記錄兩份並存時以 entities/ 那份為準：index、匯出、App，以及這一對改報 warning（#709）](2026-10-01-index-prefers-entities-copy)
+- [2026-10-01 migrated-guard-control 改看 harness 的執行紀錄判定負控（#707）](2026-10-01-guard-control-runtime-evidence)
+- [2026-10-01 取全文只用導航、存檔交給人、每站每天 10 次嘗試（#613）](2026-10-01-fetch-fulltext-human-like)
 - [2026-10-01 `bootstrap-venues` 建檔不再寫 `authorized`（#563）](2026-10-01-bootstrap-venues-no-authorized)
+- [2026-10-01 #703 R2 verify 之後：放上位址不覆寫、位址上的東西只有一個分類、重複附件跟著最終結果、訊號清暫存](2026-10-01-b23-r2-fixes-703)
 - [2026-10-01 App 的寫入留下 legacy 拷貝時算成功，另以側欄提示列出要清的檔（#708）](2026-10-01-app-legacy-copy-notice)
 
 **2026-09**
