@@ -5,14 +5,23 @@
 
 **2026-10**
 
+- [2026-10-02 `resolve-venues` 的 `suppressed` 改成線性成本；文字更正（#712 R1）](2026-10-02-resolve-venues-suppressed-linear)
+- [2026-10-02 #611／#692／#693／#708 的 R2 修正（四席驗證，53 則：MEDIUM 12、LOW 31、INFO 10）](2026-10-02-r2-fixes-611-692-693-708)
+- [2026-10-02 名字分類的修正輪：記錄只對最後一筆去重、person 的 names 要理由、已撤回的名字可以連同記錄刪、一次至多 200 個名字（#557、#559、#563、#564、#566）](2026-10-02-name-classification-correction)
+- [2026-10-02 自證閘要以 `&&` 接上、查同一支 binary，片段要在 release 版找得到、不能是負控種的（#711 R1）](2026-10-02-measurement-self-proof-gate-binding)
+- [2026-10-02 取全文的 R1 verify 修正輪：跨主機不再整批停、等人驗證只在文章站與已知驗證服務、帳本原子化（#613）](2026-10-02-fetch-fulltext-r1-fixes)
+- [2026-10-02 #709／#705／#695／#707 的 verify 之後：dry-run 與實跑的拒絕要一樣、doctor 的前 20 則要有那個 error、截斷不吞掉「沒套用」、守衛的 end 對一般守衛也查](2026-10-02-b28-g3-fixes-709-705-695-707)
+- [2026-10-02 b26 F6 verify 之後：拿掉第三條放置路（exFAT／FAT32 不支援）、`syncFile` 不吞真錯誤、訊號來源重新讀處置、#700 守衛的複合名與 doctor 的 `sources` 說明](2026-10-02-b26-f6-fixes-703-700)
 - [2026-10-01 Zotero 匯入新建的條目與另一筆共用 DOI 時照建，並記一筆歧異提名（#611）](2026-10-01-zotero-import-doi-nomination)
 - [2026-10-01 akashic-verify-venue 的第 4 源改照 web-access.md 經 safari-browser 讀（#692）](2026-10-01-verify-venue-reads-publisher-page)
 - [2026-10-01 `akashic-verify-venue` 加「對外形」步驟：查證確立正式刊名時指定或確認 `authorized`，按需判定（#566）](2026-10-01-verify-venue-authorize-step)
 - [2026-10-01 venue 的 `authorized` 有了撤回面：`update-venue --unauthorize`（#559）](2026-10-01-venue-unauthorize)
 - [2026-10-01 organization 的 `authorized` 有了寫入面：`update-organization`（#557）](2026-10-01-update-organization-authorize)
+- [2026-10-01 `resolve-venues` 的列表報出被正規化配對壓掉的候選（#712）](2026-10-01-resolve-venues-suppressed-by-normalization)
 - [2026-10-01 公開 repo 的工作樹不再帶私有識別資訊（#693）](2026-10-01-public-repo-private-identifiers)
 - [2026-10-01 #700 R1 verify 之後：四個點名的鍵有情境、鍵名比對收緊、`file add` 進 parity 表](2026-10-01-payload-guard-r1-fixes)
 - [2026-10-01 名字分類的判定面一律留判定記錄；store format 22（#564）](2026-10-01-name-classification-judgement)
+- [2026-10-01 零實例表的量測補自證閘並由守衛檢查；已知缺口清單記缺口大小，變大即紅（#711）](2026-10-01-measurement-self-proof-and-ci-gap-size)
 - [2026-10-01 同一筆記錄兩份並存時以 entities/ 那份為準：index、匯出、App，以及這一對改報 warning（#709）](2026-10-01-index-prefers-entities-copy)
 - [2026-10-01 migrated-guard-control 改看 harness 的執行紀錄判定負控（#707）](2026-10-01-guard-control-runtime-evidence)
 - [2026-10-01 取全文只用導航、存檔交給人、每站每天 10 次嘗試（#613）](2026-10-01-fetch-fulltext-human-like)
