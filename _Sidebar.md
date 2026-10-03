@@ -5,11 +5,17 @@
 
 **2026-10**
 
+- [2026-10-02 `resolve-venues` 的 `suppressed`：每個否決鍵一份的快取有測試、寫入腿不組它有守衛（#712 R2）](2026-10-02-resolve-venues-suppressed-r2-tests)
 - [2026-10-02 `resolve-venues` 的 `suppressed` 改成線性成本；文字更正（#712 R1）](2026-10-02-resolve-venues-suppressed-linear)
+- [2026-10-02 #611／#692／#693／#708 的 R3 修正（驗證 41 則：HIGH 1、MEDIUM 7、LOW 19、INFO 14）](2026-10-02-r3-fixes-611-692-693-708)
 - [2026-10-02 #611／#692／#693／#708 的 R2 修正（四席驗證，53 則：MEDIUM 12、LOW 31、INFO 10）](2026-10-02-r2-fixes-611-692-693-708)
 - [2026-10-02 名字分類的修正輪：記錄只對最後一筆去重、person 的 names 要理由、已撤回的名字可以連同記錄刪、一次至多 200 個名字（#557、#559、#563、#564、#566）](2026-10-02-name-classification-correction)
+- [2026-10-02 量測指令只收一種寫法；fence 沒有收尾是錯誤；`text` fence 要有退場標記才不掃（#711 R2）](2026-10-02-measurement-template-only)
 - [2026-10-02 自證閘要以 `&&` 接上、查同一支 binary，片段要在 release 版找得到、不能是負控種的（#711 R1）](2026-10-02-measurement-self-proof-gate-binding)
+- [2026-10-02 取全文的 R2 verify 修正輪：別的主機上的 PDF 先交給人、外站頁面等它載完、doi.org 看主機與查無證據（#613）](2026-10-02-fetch-fulltext-r2-fixes)
 - [2026-10-02 取全文的 R1 verify 修正輪：跨主機不再整批停、等人驗證只在文章站與已知驗證服務、帳本原子化（#613）](2026-10-02-fetch-fulltext-r1-fixes)
+- [2026-10-02 #709／#695／#705 的第二次 verify 之後：doctor 的普查讀數一律取 entities/ 那份、bootstrap-organizations 的 person 來源也是](2026-10-02-b30-h3-fixes-709-695-705)
+- [2026-10-02 b29 V5 verify 之後：旗標讀不到時實際放一次、同步的「不支援」補三個 errno、被推翻的第三條路劃掉、說明寫出回應鍵](2026-10-02-b29-h5-fixes-703-700)
 - [2026-10-02 #709／#705／#695／#707 的 verify 之後：dry-run 與實跑的拒絕要一樣、doctor 的前 20 則要有那個 error、截斷不吞掉「沒套用」、守衛的 end 對一般守衛也查](2026-10-02-b28-g3-fixes-709-705-695-707)
 - [2026-10-02 b26 F6 verify 之後：拿掉第三條放置路（exFAT／FAT32 不支援）、`syncFile` 不吞真錯誤、訊號來源重新讀處置、#700 守衛的複合名與 doctor 的 `sources` 說明](2026-10-02-b26-f6-fixes-703-700)
 - [2026-10-01 Zotero 匯入新建的條目與另一筆共用 DOI 時照建，並記一筆歧異提名（#611）](2026-10-01-zotero-import-doi-nomination)
