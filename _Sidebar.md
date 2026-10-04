@@ -5,6 +5,7 @@
 
 **2026-10**
 
+- [2026-10-04 名字分類修正輪二：合併搬記錄按位置接、person 改正拼寫回到一步、刪名字的拒絕說出走得通的出口（#564、#557、#559、#563）](2026-10-04-b30-h1-fixes-564)
 - [2026-10-02 `resolve-venues` 的 `suppressed`：每個否決鍵一份的快取有測試、寫入腿不組它有守衛（#712 R2）](2026-10-02-resolve-venues-suppressed-r2-tests)
 - [2026-10-02 `resolve-venues` 的 `suppressed` 改成線性成本；文字更正（#712 R1）](2026-10-02-resolve-venues-suppressed-linear)
 - [2026-10-02 #611／#692／#693／#708 的 R3 修正（驗證 41 則：HIGH 1、MEDIUM 7、LOW 19、INFO 14）](2026-10-02-r3-fixes-611-692-693-708)
