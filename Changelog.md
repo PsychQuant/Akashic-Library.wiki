@@ -1,6 +1,288 @@
 # Changelog
 
-全部 219 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
+全部 222 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
+
+---
+
+# 2026-10-05 b35：匯入遇到讀不懂的 `.gitignore` 改成警告後繼續（#700）；結束碼 0 而之後的寫入沒套用時 stderr 多印一行（#705）
+
+兩則都是使用者 2026-10-05 的裁決，原文在各 issue 最新一則 Decision comment。#700 只處理裁決第 1 項（第 2 項「symlink 一律不改寫、硬連結拒絕、
+唯讀拒絕、含 NUL 算非文字、100 MiB 以上不讀不寫」是接受現狀，沒有程式改動）。
+
+## 1. #700：匯入改成警告後繼續
+
+**裁決**：兩個匯入（含 `dry_run`）遇到讀不懂的 `.gitignore` 先前拒絕，改成警告後繼續（同 `doctor`）。匯入本身不寫 `sources/`，擋住第三方存檔進版控的
+防線仍在 `store-source`。
+
+**`ensureLayout` 的呼叫者與各自的政策**（`SourcesIgnorePolicy`，2026-10-05 全部呼叫者；`grep -rn "ensureLayout\|openOrCreateStore" Sources`）：
+
+| 寫入面 | 之前 | 之後 |
+|---|---|---|
+| CLI `file add`（`FileCommands.swift`，直接呼叫、預設參數） | `.refuse` | `.refuse`（不變） |
+| CLI `doctor`（`openOrCreateStore(sourcesIgnore: .report)`） | `.report` | `.report`（不變；文字改由共用函式產生，位元組不變） |
+| CLI `import-zotero`（`openOrCreateStore`） | `.refuse`（預設） | **`.report`**，warning 印到 stderr |
+| MCP `akashic_import_zotero`（`AkashicService.importZotero`） | `.refuse`（預設） | **`.report`**，回應鍵 `gitignoreWarning` |
+| MCP `akashic_import_wos`（`AkashicService.importWoS`，含 `dry_run`） | `.refuse`（預設） | **`.report`**，回應鍵 `gitignoreWarning` |
+
+檢查過、不經 `ensureLayout` 的：CLI `import-wos`（`openStore`，開既有 store、不建佈局、不碰 `.gitignore`——早於 #700 的有記錄差異，不變）；
+`store-source`（CLI 與 MCP，`openStore`／既有 store）；MCP `akashic_doctor`（不建佈局）、`akashic_files`；App（`AkashicAppKit` 沒有呼叫者）。
+`ensureLayout` 的預設參數仍是 `.refuse`（fail-closed 的預設，`file add` 靠它）。
+
+**一份文字**：`SourcesIgnoreProblem.warningLines(by:note:)`——一行說明（`⚠ .gitignore 沒有 sources 排除區塊，<命令> 沒有改寫它：<原因>。<處置>：`）
+加上要自己加的那段（每行縮排四格）。`doctor` 印到 stdout（與先前逐位元組相同）；`import-zotero` 印到 stderr，在讀 zotero.sqlite 之前印（之後的
+失敗吞不掉它）；MCP 的兩個匯入以換行接起來放進 `gitignoreWarning`。匯入多一句 `SourcesIgnoreProblem.importContinuedNote`：「匯入照常完成（匯入
+不寫 sources/）；store 在 git 工作樹裡時，sources/ 沒被排除之前 store-source 拒絕寫入。」（`store-source` 的 git 驗證在 store 不在 git 工作樹裡時
+跳過——那時沒有版控可言，句子照實說條件。）
+
+**MCP 的鍵**：`gitignoreWarning`，只在 `.gitignore` 有問題時出現；`akashic_import_zotero` 在 index rebuild 失敗時錯誤訊息裡的報告也帶它，
+`akashic_import_wos` 在 rebuild 失敗時錯誤訊息末尾附上同一則。MCP 的 `akashic_doctor` 沒有既有的鍵可沿用（它不建佈局、不看 `.gitignore`），
+所以鍵名是新的。**說明沒有改**：`tools/list` 58,949 → 58,949 bytes（±0）。payload 鍵守衛（`ToolPayloadKeyGuardTests`）以 advisory 具名豁免這個鍵——
+理由與 `mcp-cli-parity` 那兩格先前的「有記錄的缺席：MCP 說明不寫這些拒絕」同一個：位元組預算，值自己說出原因並附要加的那段；匯入照常完成，呼叫端
+不依它分支。兩個新的 payload 情境（兩個匯入各一個，換上 Latin-1 `.gitignore`）讓豁免是活的（`testEveryExemptionIsLive`）。
+
+**誠實邊界**：MCP 的匯入在 `.gitignore` 那一步之後自己擲錯（zotero.sqlite 讀不出來之類）時，回應只有那個錯誤、沒有這則 warning——佈局已建好、
+`.gitignore` 沒動，下一次匯入會再說。CLI 不受影響（warning 在讀 db 之前就印了）。
+
+**測試**：
+
+- `ServiceTests.testImportWoSWarnsAndContinuesWithoutRewritingAnUndecodableGitignore`（取代 `…RefusesWithoutRewriting…`）：Latin-1 `.gitignore`，
+  `dry_run` 帶同一則 warning、不寫 entry；實跑帶 warning、建一筆、`.gitignore` 逐位元組不變。
+- `ServiceTests.testStoreSourceIsStillRefusedAfterAnImportWarnedAboutTheGitignore`：store 是 git 工作樹，匯入警告後照常完成，接著
+  `storeSource` 以「sources/ 未被版控忽略」拒絕、`sources/` 沒有任何位元組、`.gitignore` 仍不動。
+- `ZoteroReportCLITests.testImportWarnsOnStderrAndContinuesThenStoreSourceIsStillRefused`（真 binary）：`import-zotero` 以 0 結束、`created: 1`、
+  warning 在 stderr 第一行（不在 stdout）、附上那段、`.gitignore` 不變；接著 `store-source` 非零結束、stderr 說「sources/ 未被版控忽略」、不留位元組。
+- `ZoteroReportCLITests.testImportWithAWellFormedGitignorePrintsNothingOnStderr`（負面：正常的 `.gitignore` 時 stderr 是空的）。
+- `ToolPayloadScenarios` 兩個 `undecodable gitignore` 情境。
+- `GitignoreConcurrencyCLITests.testConcurrentImportsAreNotRefusedOverTheGitignore` 多斷言沒有假警告（`⚠ .gitignore`）——匯入不再拒絕，
+  假拒絕那條斷言留著當回歸。
+
+**負控**（反向編輯還原）：NC1 兩個 MCP 匯入與 CLI `import-zotero` 改回 `.refuse` → `testImportWoSWarnsAndContinues…`、`testStoreSourceIsStillRefused…`、
+`testImportWarnsOnStderr…`、`ToolPayloadKeyGuardTests` 的 `testEveryExemptionIsLive` 與 `testEveryToolHasWorkingScenarios` 紅（5 支、10 則）。
+
+## 2. #705：結束碼 0 時 stderr 的那一行
+
+**裁決**：結束碼為 0、但同一個操作後續的寫入沒套用時，stderr 多印一行說明（結束碼 0 時使用者最可能不看 JSON）。
+
+**哪些命令走得到這一格**：要在一次 CLI 呼叫裡寫同一筆兩次、第二次被 #631 拒絕（`legacyCopyLeftEarlierInThisOperation`，寫入前置標上
+`laterWriteRefused`），而且那個拒絕被接住、命令仍以 0 結束。2026-10-05 逐一看過寫入者：
+
+- `import-zotero`：**走得到**。同一趟先清 orphan 標記、再更新書目欄位（或主來源、附加來源各一步）寫同一筆；`ZoteroImporter.guardedWrite` 接住
+  第二步的拒絕、不進 `writeFailed`（使用者 2026-09-30 裁決 (a)），結束碼由其他項決定。
+- 逐筆收容的其他寫入者（`resolve-people`／`resolve-organizations` 的 apply 與 reject、`enrich`、`enrich-from-zotero`、`copy-zotero-attachments`、
+  `migrate-provenance`）：一次呼叫裡同一筆只寫一次——resolve 族以改寫後的整組 person／entry 各寫一次，`enrich` 與 `enrich-from-zotero` 的核心
+  計畫對同一個 citekey 的第二筆提案看得到第一筆會補的鍵（`--citekeys a,a` 的第二筆歸 `unchanged`），附件複製以 work 為單位。走不到。
+- 多檔寫入者（rename、合併、bootstrap、`authorize-names`、移除面一族）：寫入前逐筆 preflight，每筆只寫一次；第二次寫入被拒時擲錯、以非零結束，
+  走既有的 `stderrText`。
+- 印 service JSON 的寫入命令（`update-person`、`update-entry`、`tag`、`link`、`set-status`、`resolve-venues`、`enrich --json`）：每筆只寫一次。
+
+**做法**：一個函式 `LegacyCopyReport.successStderrLine(notApplied:stdoutIsJSON:)`，進入點 `AkashicCLI.main` 在命令成功之後呼叫——每一個命令都經過那裡，
+今天走不到的命令日後走到時也會印，不必各自接。計數沿用 `printLines`／`printTrailer`／`payload` 三處共用的 `notAppliedOnStdout`。那一行說：
+幾筆、清單在 stdout 的哪裡（文字輸出：`writtenWithLegacyCopy` 段、列尾寫「同一個操作之後對這一筆的寫入沒有套用」的那幾列；JSON 輸出：
+`writtenWithLegacyCopy` 各列的 `laterWriteNotApplied`、筆數在 `writtenWithLegacyCopyNotApplied`）、要重跑——與非零結束的第一行同一句
+（抽成 `LegacyCopyReport.rerunAdvice`，`stderrText` 改用它，輸出的位元組不變）。沒有沒套用的就回 nil、不印。非零結束照舊走 `stderrText`，兩條不會同時出現。
+
+**測試**：
+
+- `ZoteroReportCLITests.testAnExitZeroImportWithANotAppliedLaterWriteSaysSoOnStderr`（真 binary）：一筆 legacy work（`entries/` 唯讀、已 commit、
+  帶 orphan 標記、Zotero 升了版）——同一趟先清標記（寫了、拷貝刪不掉），接著的書目更新被拒；以 0 結束，stderr 恰好一行，說 1 筆、清單在
+  stdout 的 `writtenWithLegacyCopy` 段、確認 entities/ 那份是新的之後刪掉 legacy 那份再重跑；那一行不在 stdout。
+- `ZoteroReportCLITests.testAnExitZeroImportWhoseWritesAllAppliedPrintsNothingOnStderr`（負面：沒有 orphan 標記、只寫一次，留下拷貝但沒有之後被拒的
+  寫入——stderr 是空的）。
+- `LegacyCopyStderrTextTests` 三支：沒有沒套用的回 nil；文字輸出的一行（恰好一行、筆數、`rerunAdvice` 與非零結束同一句）；JSON 輸出點名三個鍵。
+
+**負控**（反向編輯還原）：NC2 進入點不印那一行（`if false, let line = …`）→ `testAnExitZeroImportWithANotAppliedLaterWriteSaysSoOnStderr` 紅（4 則）、
+負面那一支照綠；NC3 `successStderrLine` 對 0 筆也回一行（`notApplied >= 0`）→ `testTheExitZeroLineIsAbsentWhenEverythingApplied`、
+`testAnExitZeroImportWhoseWritesAllAppliedPrintsNothingOnStderr`、`testImportWithAWellFormedGitignorePrintsNothingOnStderr` 紅（3 支、4 則）。
+
+## 文件
+
+- `docs/store-format.md`：讀不懂的 `.gitignore` 那一段——拒絕只剩 `file add`，`doctor` 與兩個匯入報 warning（三處同一份文字），匯入改成 warning 的理由。
+- `.claude/rules/mcp-cli-parity.md`：`akashic_import_zotero`、`akashic_import_wos` 兩列各加「#700 b35 重新確認」（`import_zotero` 那一列先前的「有記錄的缺席：
+  MCP 說明不寫這些拒絕」劃掉，改寫成 `gitignoreWarning` 的缺席與誠實邊界）；#705 R3 段落「唯一的訊號是 stdout 那一行」劃掉，新增「#705（使用者 2026-10-05 裁決）」一段。
+- `import-zotero --help` 的 discussion 改成照常匯入、warning 在 stderr。`WriteGateRulings` 的 `import-zotero`／`import-wos` 兩格沒有提到 `.gitignore`，不動。
+- 原始碼的註解：`SourcesIgnoreBlock.swift` 檔頭與 `SourcesIgnorePolicy` 的兩個 case 列出呼叫者，`ensureLayout` 與 `StoreIOError.sourcesIgnoreNotWritten`、
+  `openOrCreateStore` 的 doc 同步。
+- `plugin/CHANGELOG.md` 一則。
+- `.claude/rules/zero-instance-guards.md` 第 87 列與它的量測段提到「寫入類命令／`import-zotero` 會拒絕」——本輪不動那個檔（另一條工作線在重整它），
+  建議的新文字交給整合。
+
+## 驗證
+
+建置（`--build-system native`、`-warnings-as-errors`，含 `--build-tests`）乾淨。`tools/list` 以真 binary 量 58,949 bytes（基準 e058d1d4 同為 58,949）。
+全套 `swift test`（分離執行）：5097 支、1 支略過、0 失敗。守衛（`.githooks/run-guards.sh`）：rc 0。
+
+---
+
+# 2026-10-05 `web-read`：分頁在已知的驗證服務上一律以頁面文字分（#692）
+
+使用者 2026-10-05 的裁決（#692 Decision，第 2 項）：
+
+> **統一交給文字比對**：不論換到或直接落在驗證服務，都照中止條款以頁面文字分 3（等人驗證）或 2（整批暫停）
+
+## 先前的兩種處置
+
+`akashic web-read` 只看 Safari 那一側的主機，看不到頁面文字。同一個終態（分頁停在 Cloudflare 挑戰、hCaptcha、reCAPTCHA 的主機上）依「有沒有觀察到換主機」走兩條路：
+
+| 情形 | 先前 |
+|---|---|
+| `landing --expect <網址檔>`，落地主機是驗證服務而與那條網址的主機不同 | 2（整批暫停），不寫落地主機檔 |
+| `check`，讀取前後主機不同、其中一個是驗證服務 | 2 |
+| `check --landing <檔>`，Safari 回報的主機是驗證服務而與驗過的落地主機不同 | 2 |
+| `landing --expect -`，落地主機是驗證服務 | `OK`，寫下它 |
+| `check`，讀取前後都在驗證服務上、與落地主機相同或 `--landing -` | `READ-OK`，交給區塊二的 `bot-signals`：等人驗證 3、整批暫停 2、**沒有訊號 0** |
+
+最後一列的 0 讓區塊二往下走，讀取區塊（`check --limit 20000`）把驗證服務的頁面讀成內容。中止條款說驗證服務上的驗證頁是等人驗證（3），而前三列不看文字一律 2——兩邊不一致，b33 verify X2 第 5／21 列標成待裁決。
+
+## 現在
+
+**`landing`**：落地主機是已知的驗證服務時，不論 `--expect` 的主機同不同，都寫下它、印 `OK` 並註明是驗證服務（`OK '<驗證服務>'（已知的驗證服務；開的網址的主機是 '…'）：…`）。這裡看不到頁面文字，不在這裡判。
+
+**`check`**：讀取之前或之後 Safari 回報的主機有一個是已知的驗證服務時，主機比對都不做，**沒有 `READ-OK`、文字不寫出**，以剔除後的文字分（`WebRead.judgeOnVerificationService`）：
+
+| 文字與分頁 | 結果 |
+|---|---|
+| 等人驗證的四種標籤（`captcha`、`human-check`、`cloudflare-challenge`、`perimeterx-press-and-hold`——`BotSignals.classify` 的 `.humanVerification`，與 `bot-signals --kind` 的 `verify` 同一個判斷），**而且讀完時分頁還在驗證服務上** | `READ-VERIFY`，3 |
+| 整批暫停的標籤 | `READ-PAUSE`，2 |
+| **沒有訊號** | `READ-PAUSE`，2 |
+| 讀回的文字不能用（太大、欄位型別不對、`rawLength` 不合、剔除之後沒有看得見的字） | `READ-PAUSE`，2（不是 `READ-FAIL` 的 1） |
+| 等人驗證的標籤，但讀完時分頁已經離開驗證服務 | `READ-PAUSE`，2 |
+
+**文字判不出是驗證頁時是 2**。依據是中止條款的最後一句「拿不準是不是訊號就當作是；拿不準是哪一種就當整批暫停」：分頁在驗證服務上本身就是訊號，而文字分不出是哪一種。`akashic fulltext fetch` 對**讀不到**的分頁落在驗證服務上是同一個方向（`judgeUnreadable`：沒有訊號也整批暫停）。
+
+**讀取當中換了主機**時，文字出自哪一頁分不出來，仍拿它比對；3 另外要求讀完時分頁停在驗證服務上（等人驗證只在文章站本身或已知的驗證服務上成立，使用者要驗證的是那個分頁）。文字錯配時的最壞情形是請使用者去看一個確實停在驗證服務上的分頁，或多停一次。
+
+**區塊二與讀取區塊同一套**：讀取區塊因此也可能以 3 結束（文件與 verify-venue 都補上）。
+
+**只看主機**：Safari 那一側的網址取到的是 `<協定>://<主機>`，沒有路徑，所以 `www.google.com`、`google.com` 也算驗證服務（reCAPTCHA 在那裡以路徑區分）。先前只在「換到」那裡時有影響；現在**直接落在** `www.google.com` 的頁面也不給 `READ-OK`、以文字分 3／2。保守的一邊，沒有實例。
+
+## 改了哪些路徑
+
+- `Sources/AkashicSkillTools/WebRead.swift`：結束碼的說明、`landingMode`、`checkMode`（主機分流在最前面）、`readPage`（原本內嵌在 `checkBody` 的 JSON 檢查與剔除抽出來，`READ-OK` 與驗證服務兩條路共用）、`judgeOnVerificationService`（取代只看主機的 `pauseIfVerificationService`）、新增 `verifyCode`。
+- `Sources/akashic/WebReadCommands.swift`：`web-read`、`landing`、`check` 的說明。
+- `plugin/skills/akashic-bootstrap/references/web-access.md`：〈中止條款〉的那一條；〈讀頁面文字用的運算式與檢查〉的結束碼清單、`landing`、`check` 兩點，「結束碼 2 比中止條款保守」那一點換成「分頁在已知的驗證服務上：一律以頁面文字分」；區塊二結尾的結束碼說明與「只在 READ-OK 之後才有這個檔」；落地主機區塊的段落與限制 (4)；讀取區塊結尾的結束碼說明。
+- `plugin/skills/akashic-verify-venue/SKILL.md`：「讀」一段（驗證服務照樣 OK、寫進第 3 項時註明）、「中止條款」一段（區塊二或讀取以 3 結束是等人驗證）。
+
+**同一判斷的路徑，查過而沒有改**：
+
+- `BotSignals.isKnownVerificationService`（`akashic fulltext fetch` 用）與 `WebRead.isVerificationServiceHost` 是**同一份清單**（`knownVerificationHosts`、`knownVerificationPathPrefixes`），判斷的形不同：前者有完整網址、看路徑，後者只有主機。沒有共用處置的程式碼。
+- `FulltextFetch` 本來就以文字分 8（等人驗證）／6（整批暫停），而且同樣要求主機是文章站或已知的驗證服務。兩點不同：(1) 它比對的是**標題、完整網址與頁面文字**，驗證服務的網址多半自己帶著標籤（`challenge-platform`、`hcaptcha`、`recaptcha`）；`web-read` 只有主機、沒有路徑與標題，所以只比對頁面文字（裁決說的是「以頁面文字分」）。(2) 讀得到、落定的頁面在驗證服務上而標題、網址、文字都沒有標籤時（例如 `https://challenges.cloudflare.com/x`），`offSiteSettled` 走到 `gateLook`（主機字詞 `challenges` 不是驗證字詞）、再到交給人（7）；`web-read` 對同一種頁面是 2。不在本裁決範圍（裁決的對象是 `web-read`），沒有改；記在給使用者的決定事項。
+- `mcp-cli-parity` 的 `web-read` 列與 `WriteGateRulings` 的四格沒有描述結束碼 2，「READ-OK 才把剔除後的文字寫到 --out」在新行為下仍為真，沒有改。`web-read` 沒有 MCP 面，`Server.swift` 沒有動。
+
+## 測試
+
+先寫、在修改前的程式上跑：8 支紅（`WebReadTests` 5 支新的；`WebAccessReadContractTests` 2 支改寫、1 支新的）。
+
+- `WebReadTests`：`testLandingOnAVerificationServiceGoesToTheTextComparison`（`--expect` 是網址檔與 `-` 都 OK、寫下驗證服務）；`testAPageOnAVerificationServiceIsJudgedByItsTextAndNeverRead`（`--landing -`、落地主機是文章站、落地主機是驗證服務三種 × 五種文字：3／3／3／2／2，都沒有輸出檔）；`testAHostChangeDuringTheReadInvolvingAVerificationServiceIsJudgedByTheText`（換到驗證服務：等人驗證 3、沒有訊號 2；離開驗證服務：2）；`testUnusableTextOnAVerificationServiceIsAPauseNotAReadFailure`（四種不能用的輸入都是 2，不在驗證服務上仍是 1）；`testWwwGoogleComIsJudgedByTheTextToo`。
+- `WebAccessReadContractTests`（從 web-access.md 抽出區塊、假 safari-browser 接真 `akashic`）：`testAVerificationServiceHostIsJudgedByThePageTextInsteadOfReportingUnreachable`（讀取當中換到驗證服務：沒有訊號 2、`Just a moment...` 3）；`testAConfirmedUrlRedirectedElsewhereIsRejected`（`EXPECT` 之下轉到驗證服務：落地主機區塊 0、寫下它，區塊二 3／2）；`testLandingDirectlyOnAVerificationServiceIsJudgedTheSameWay`（`EXPECT="-"`，區塊二與讀取區塊、`LAND` 是落地主機檔與 `-` 兩種，都是 3／2、沒有 `first-<T>.txt`、`r-7.txt`）；`testTheDocsDescribeOneHandlingForVerificationServices`（文件與 verify-venue 不再有「比中止條款保守」「也不判驗證服務」「換到已知的驗證服務是結束碼 2」這些說法；在修改前的文件上紅）。
+
+**負控**（反向編輯還原，還原後與改之前的檔逐字相同）：
+
+| | 改動 | 紅 |
+|---|---|---|
+| NC1 | `landing` 不認驗證服務 | 3 支（11 則） |
+| NC2 | `check` 不走驗證服務分流 | 8 支（93 則） |
+| NC3 | 3 不要求讀完時在驗證服務上 | 1 支（2 則） |
+| NC4 | 文字不能用改回 1 | 1 支（4 則） |
+| NC5 | 沒有訊號放行 0 | 7 支（17 則） |
+
+## 給使用者
+
+1. `akashic fulltext fetch` 對讀得到、在驗證服務上而標題、網址、文字都沒有標籤的頁面是交給人（7），`web-read` 是整批暫停（2）。要不要對齊？
+2. 區塊二的 `bot-signals` 那一條（分頁不在驗證服務上）判 3 時不看主機：`LAND="-"`（沒接上落地主機檢查）時，被轉到第三方主機的驗證頁會是 3，而中止條款說其他主機上的驗證字樣是整批暫停。這是另一件事（不是驗證服務的處置），沒有改。
+
+## 驗證
+
+- 建置（`--build-system native`、`-warnings-as-errors`，含 `--build-tests`）乾淨。
+- 全套 `swift test`（分離執行）：5096 支、1 支略過、0 失敗。
+- 守衛（`.githooks/run-guards.sh`）：rc 0。
+- `tools/list`：沒有動 MCP 的描述，58,949 bytes 不變。
+
+---
+
+# 2026-10-05 零實例裁決表拆成規則檔＋量測文件；量測寫法抽成獨立規則（#711）
+
+使用者 2026-10-05 裁決（#711 Decision 第 1 項）：`.claude/rules/zero-instance-guards.md` 每個 session 自動載入、約 40 萬位元組，
+「要搬，有些規則可以搬進 .claude/rules」。各列的量測腳本與歷輪補記搬到不自動載入的文件，守衛改讀新位置；列裡本身是通則的段落抽成獨立的小規則。
+
+## 位元組數
+
+| 檔 | 之前 | 之後 |
+|---|---|---|
+| `.claude/rules/zero-instance-guards.md` | 405,594 | 174,465（拆分本身 172,734，加第 97 列後） |
+| `docs/zero-instance-measurements.md`（新，不自動載入） | — | 252,056 |
+| `.claude/rules/measurement-commands-self-prove.md`（新，自動載入） | — | 4,783 |
+| `CLAUDE.md`（Rules 表加一列、改一列） | 41,340 | 41,988 |
+| 自動載入合計（`.claude/rules/*.md` ＋ `CLAUDE.md`） | 969,568 | 743,870 |
+
+量法：`wc -c`。
+
+## 搬了什麼
+
+- **表下方的量測區**（原第 166–1833 行）原樣搬到量測文件的〈各列的量測〉。唯一的改寫在第 19 列的量測段：#711 R1–R4 寫在那裡的量測寫法說明
+  （模板、前置條件、判讀總原則、認不出來的寫法、棘輪的說明）由一句指向新規則取代，原文照錄在量測文件最後一節並標明「現行以規則與守衛為準」；
+  棘輪標記留在原位（量測文件第 19 列的量測段）。
+- **表格儲存格裡的補記**：96 列逐句切開（情形欄括號內 358 句、理由欄 573 句），每一列挑出核心句留在規則檔，其餘**逐字**搬到量測文件
+  〈各列的歷輪補記〉該列的小節。13 列整列不動，81 列有句子搬走（另 2 列只少了一句「重跑指令見表下方」）；搬走的包括逐輪 verify 的補記與更正、後來 change／issue 補上的段落、量測數字、
+  實作細節、誠實邊界的細節。留下的是情形的主幹（含 issue 編號——守衛靠它）、裁決欄（一字不動）、理由的主幹、severity 的一句、觸發條件。
+  挑句由四個 sub-agent 照同一份準則分段做、主 session 逐列讀過；第 16 列改為只留觸發條件（原本留下的刪除線指向一句已搬走的更正）。
+  有東西搬走或有量測段的 87 列，理由欄尾端加一句「（歷輪補記與量測見量測文件第 N 列）」。
+- **表格裡的「表下方」**共 118 處：13 處是整句只有指向（「重跑指令見表下方」），由列尾統一的指向取代；其餘 105 處改成「量測文件」；第 88 列指向「第 19 列的量測段」的那一句改指新規則。
+- **前言與規則段**的三段歷史括注（第 4 類擴入的 verify 輪次、「這句曾寫…」）搬到量測文件〈前言與規則段〉。
+- **共通段的 bullet 與其餘段落不動**。〈為什麼是一列一列〉補一句：失敗史仍寫在文件裡，只是分成兩份——這是全域 `common-spec-prose-enumeration`
+  執行細節 3（「把失敗史寫進文件本身」）在這次拆分下的讀法：主幹與裁決同列，補記換到不必每次讀的地方。
+
+**無損檢查**（產生工具內建，不進 repo）：每一個原始句子（去掉搬走的括注之後）都出現在規則檔或量測文件，每一段搬走的括注都在量測文件，
+量測區的每一行（除了被取代的第 19 列說明段，它照錄在附錄）都在量測文件；0 處缺漏。
+
+## 抽成獨立規則的：`measurement-commands-self-prove`
+
+量測區裡幾十條重跑指令各自寫「同第 13 列的自證」，而那個寫法與理由只住在第 13、19 列的量測段。抽出來的是：唯一合法的模板（閘、`LC_ALL=C`、
+片段的條件、前置條件寫在整條最前面）、讀 store 用 YAML 解析、讀不到的檔要計數、數字旁寫日期與條件、新增量測後調高棘輪。判讀細節仍只寫在守衛
+（`selfProofIssues`／`selfProofNeedleIssues`），規則不複述。
+
+規則裡的模板是 `selfProofTemplate` 的第二份描述，所以 `zero-instance-rows-audit` 另查兩者逐字相同（規則檔不見也紅）。
+
+**考慮過、沒有抽的**：「空掃描不是通過」（Sources 與 Tests 以「第 3 列」引用它，抽走會讓引用指向一列只剩指標的格子）；「寫死的計數會與集合分岔」
+（`no-compat-fallback` 已有〈同一件事只能有一份描述〉）；「觸發條件要機械可檢查」（`blocked-issues-must-be-scannable` 已有同一條界線）；
+「釘住為什麼是零」（第 8 列本身，被多處以列號引用）。
+
+## 守衛
+
+- **`zero-instance-rows-audit`**：表格、列號、共通段的檢查只讀規則檔（不變）；自證閘兩份都掃，訊息以檔名開頭；量測文件裡一條都掃不到即紅
+  （規則檔裡零條是正常的）；量測文件不在即中止並說輸入不在；棘輪標記要住在量測文件、恰好一個，規則檔裡出現即紅；另查新規則的模板。
+  重量：拆分本身前後逐數相同（96 列、量測 39 條、合模板 39 條、依閘去重 37 條、棘輪下限 37）；加了第 97 列（見下）與它的量測之後是 97 列、40／40／38、棘輪下限調成 38。
+- **`measured-numbers-audit`**：多讀量測文件（逐來源，檔不在即紅）。重量：「實測 N」105 個——與拆分前相同，檔數 18 → 20。
+- **受保護清單**：量測文件顯式列入 `ProtectedInventory`（新規則由 `.claude/rules/*.md` 的 glob 涵蓋），棘輪 62 → 64 條；
+  `census-parity.yml` 的 paths 加量測文件；`audit-guards-mutations`、`trigger-coverage-mutations`、`plugin-roots-mutations` 的複製清單加量測文件
+  （#518 記過的形狀：複製清單是受保護清單的另一份副本，漏了會讓每一格 baseline 全紅）。`trigger-coverage` 逐對無缺口。
+
+## 第 97 列（新增，整合時依序改號）
+
+模板與棘輪標記各有了第二個可以住的地方——規則裡的模板是 `selfProofTemplate` 的第二份描述、棘輪標記兩份檔都放得下——所以兩道檢查是零實例守衛，依規則檔自己的規定加一列（裁決「寫」）、共通段加一條 bullet、量測文件加它的量測（自證閘照模板）。
+
+## 負控
+
+`audit-guards-mutations`：既有 22 個錨在量測文字上的 edit 改指量測文件、「一條都沒掃到」那一格兩份都注入；新增 7 格——量測文件不見、棘輪標記出現在
+規則檔、規則裡的模板與守衛分岔、新規則不見、規則檔表格裡的量測少了閘（證明規則檔仍被掃）、`measured-numbers-audit` 對量測文件不見與裸數字各一格。
+結果 106/106（93 須紅＋11 須綠＋2 後設；拆分前 99/99，86 須紅）。
+
+守衛原始碼的四個突變體一起套上（不掃量測文件的問題、`measured-numbers-audit` 不讀量測文件、拿掉模板檢查、規則檔的棘輪標記不擋）：
+19 格變紅、每個突變體至少一格，87/106；以反向編輯還原後 106/106。
+
+## 給使用者的
+
+- 核心句的取捨是判斷：每一列留了什麼可以直接讀規則檔，覺得哪一列留太多或太少，量測文件裡那一列的小節就是被搬走的全部，可以挑回來。
+- 規則檔仍有約 17.4 萬位元組，其中表格約 13.4 萬、共通段約 3.2 萬。再壓要動共通段或把理由欄再收窄，那需要另一次裁決。
+
+## 驗證
+
+- 建置（`--build-system native`、`-warnings-as-errors`，含 `--build-tests`）乾淨。
+- 守衛（`.githooks/run-guards.sh`）：rc 0。
+- 全套 `swift test`（分離執行）：5089 支、1 支略過、**1 支失敗**——`DisplaySinkCoverageTests.testNoUnsanitisedStoreStringReachesUserVisibleOutput`
+  標出 `ZeroInstanceRowsAudit.swift` 自證閘訊息新加的 `\(g.file)`（`.file` 是掃描器的 store 衍生記號）。`g.file` 只會是 `rulePath` 或
+  `zeroInstanceMeasurementsPath` 兩個程式常量，所以在那一行補具名豁免、寫明理由；重跑 `DisplaySinkCoverageTests` 與
+  `SanitizationBoundaryTests` 47 支、0 失敗。全套的其餘 5088 支在同一次執行裡通過；整合時 pre-push 會再跑一次全套。
+- `tools/list`：沒有動 `Server.swift`，58,949 bytes 不變。
 
 ---
 
