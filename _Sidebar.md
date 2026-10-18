@@ -5,6 +5,12 @@
 
 **2026-10**
 
+- [2026-10-15 裁決史表格搬出自動載入的規則目錄](2026-10-15-rulings-out-of-autoload)
+- [2026-10-15 b39：b38 verify 對 #692、#700 的修正](2026-10-15-b39-web-read-and-sources-ignore)
+- [2026-10-15 #709 b38 verify 之後：enrich 的 DOI 歧義理由對同 citekey 的重複說「先修好」、DOI 以 scalar 截短，bootstrap 乾跑被擋時結尾不說「加 --apply」](2026-10-15-b39-p4-fixes-709)
+- [2026-10-15 量測守衛 b39：`measured-numbers-audit` 改成線性並加上限、散文鏈增量維護並套上限、`--library` 照 shell 拆字判讀、量測可用的命令另列封閉清單（#711）](2026-10-15-b39-p3-fixes-711)
+- [2026-10-15 取全文的 b39 修正輪：plugin 殼升版並以摘要守住、safari-browser 的錯誤轉印它的錯誤那一行、`plainURL` 的兩個帳密回歸（#613）](2026-10-15-b39-p2-fixes-613)
+- [2026-10-15 名字分類修正輪五：合併的「被併者自己不一致」收窄、organization 刪名字報告的總量、update-person 的乾跑跑 #631 前置（#564）](2026-10-15-b39-name-classification-564)
 - [2026-10-09 b37 N5：b36 verify 對 #692、#700 的修正](2026-10-09-b37-n5-fixes-692-700)
 - [2026-10-09 #709 b36 verify 之後：bootstrap 的拒絕涵蓋 person 拷貝與無法唯一定位的記錄、enrich 的 DOI 歧義理由看完整的命中](2026-10-09-b37-n4-fixes-709)
 - [2026-10-09 量測守衛的判讀改成線性並加上限、`--library` 的前置條件綁到整個引數、唯讀子命令以外要 `--library`、拆分時漏掉的關鍵句補回（#711 b37）](2026-10-09-b37-n3-fixes-711)
@@ -54,7 +60,6 @@
 - [2026-10-01 `bootstrap-venues` 建檔不再寫 `authorized`（#563）](2026-10-01-bootstrap-venues-no-authorized)
 - [2026-10-01 #703 R2 verify 之後：放上位址不覆寫、位址上的東西只有一個分類、重複附件跟著最終結果、訊號清暫存](2026-10-01-b23-r2-fixes-703)
 - [2026-10-01 App 的寫入留下 legacy 拷貝時算成功，另以側欄提示列出要清的檔（#708）](2026-10-01-app-legacy-copy-notice)
-
 **2026-09**
 
 - [2026-09-30 import-zotero 的「已覆寫／已拿掉」清單只記寫進去的那一筆（#702）](2026-09-30-zotero-report-after-write)
@@ -196,7 +201,6 @@
 - [venue `variant` 分割的 verify 修正（#422 verify R1）](2026-09-02-venue-variant-verify-fixes)
 - [venue 的 verdict 跟著 citekey 走（#460）](2026-09-01-venue-verdicts-follow-the-citekey)
 - [merge 側 verdict 收攏與排列無關（#461）](2026-09-01-collapse-is-order-insensitive)
-
 **2026-08**
 
 - [venue.paginated 的判定面：「本刊用不用頁碼」從此有格子可判、有證據可查](2026-08-30-venue-pagination-is-judged)
