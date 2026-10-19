@@ -5,6 +5,11 @@
 
 **2026-10**
 
+- [2026-10-19 b41：b40 verify 對 #700（sources 區塊的判讀、等鎖逾時的空檔）與 #692（web-access.md 的探測說明）的修正](2026-10-19-b41-sources-ignore-700)
+- [2026-10-19 量測守衛 b41：量測可用的清單移出建 index 的命令、行的上限先於 fence、讀不到的檔與沒收尾的 fence 具名、期限涵蓋 stdout 的讀取（#711）](2026-10-19-b41-self-proof-711)
+- [2026-10-19 名字分類修正輪六：帶時間的名字的合併出口、update-person 乾跑的整條前置、organization 刪名字報告的位元組預算（#564）](2026-10-19-b41-name-classification-564)
+- [2026-10-19 取全文的 b41 修正輪：plugin 殼的版號照 `origin/main` 機械判斷、akashic-discovery 一起管、對話框的文字跨行也偽造不了錯誤行、頁面給的字裡每一個帳密都去掉（#613）](2026-10-19-b41-fulltext-613)
+- [2026-10-19 #709 b40 verify 之後：enrich 的拷貝那一句只說刪掉拷貝之後就能定位的、理由結論在前且回顯截短，validate 對同 citekey 的重複不指 record-divergence，bootstrap 乾跑結尾說出沒列出的筆數](2026-10-19-b41-enrich-reasons-709)
 - [2026-10-15 裁決史表格搬出自動載入的規則目錄](2026-10-15-rulings-out-of-autoload)
 - [2026-10-15 b39：b38 verify 對 #692、#700 的修正](2026-10-15-b39-web-read-and-sources-ignore)
 - [2026-10-15 #709 b38 verify 之後：enrich 的 DOI 歧義理由對同 citekey 的重複說「先修好」、DOI 以 scalar 截短，bootstrap 乾跑被擋時結尾不說「加 --apply」](2026-10-15-b39-p4-fixes-709)

@@ -1,6 +1,577 @@
 # Changelog
 
-全部 234 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
+全部 239 篇，依日期倒序。每篇同時有獨立頁面（見側欄）。
+
+---
+
+# 2026-10-19 b41：b40 verify 對 #700（sources 區塊的判讀、等鎖逾時的空檔）與 #692（web-access.md 的探測說明）的修正
+
+b40 verify（六席，驗 `5f140579`）對 #700 與 #692 的 findings。#692 這一輪通過，只剩兩則 INFO；#700 有一則 MEDIUM。
+MEDIUM 有修正前會紅的回歸測試與負控；LOW 逐則處理（第 7 節），INFO 順手修或只讀。下面的編號是 findings 檔的索引。
+
+## 1. #700 MEDIUM（0，同 18、21）：等鎖逾時之後刪掉新建的空檔，可能刪到別人剛寫好區塊的檔
+
+**問題**：b39 讓 `appendSourcesIgnoreUnderLock(create: true)` 在等鎖逾時之後，以「仍是空的、路徑仍指著同一個 inode」為據 `unlink` 這一步以 `O_EXCL`
+建的 `.gitignore`（b38 verify INFO 23：先前留下一個空檔，`lockTimedOut` 說的「沒有寫」不成立）。那時**沒有持鎖**：檢查與刪除不是原子的。
+而新建的檔拿不到鎖，唯一的原因是另一個程序在我們建好之後打開了同一個檔、先取到 `LOCK_EX`——它正要把區塊寫進去（devil's advocate：這個清理
+唯一真的觸發得了的情境，正是它會造成傷害的那一個；沒人持鎖就不會逾時）。它在我們的檢查之後寫進區塊時，寫進的是一個已經不在路徑上的
+inode，照樣回報成功，磁碟上沒有 `.gitignore`。
+
+**修正**：逾時就不刪，照實說——新的 `SourcesIgnoreProblem.lockTimedOutAfterCreating`：「這一次新建了它（空的），之後另一個程序持有它的鎖…新建的
+檔留著：持鎖的程序打開了同一個檔、可能正要把區塊寫進去，沒有鎖時刪掉它會刪到對方寫好的檔」。首句與處置同 `lockTimedOut`（「沒有讀到」、
+「沒有區塊才加」）。空的 `.gitignore` 對 git 無害，下一次先看把它當既有的檔附加。`removeIfStillOurEmptyFile` 拿掉。寫入失敗時的 `unlink`
+（`writeFailed`、新建且一個位元組都沒寫進去）不動：那時持著 `LOCK_EX`，之後取到鎖的程序會發現路徑不再指著它的檔而重看。
+
+**測試**：`testACreatedGitignoreIsNotDeletedWhileAnotherHolderHasItsLock`——試鎖的注入點在第一次被呼叫時（我們已經建好檔）以另一個 open file
+description 打開同一個檔、取真的 `flock(LOCK_EX)`（B），我們等 0.2 秒逾時；B 在 `ensureLayout` 回來之後寫進區塊。斷言 B 寫的區塊在路徑上。
+`testACreatedGitignoreIsRemovedWhenItsLockTimesOut` 改成 `testACreatedGitignoreIsLeftInPlaceWhenItsLockTimesOut`（空檔留著、原因說它留著、
+下一次照常附加）。
+
+**負控**（反向編輯還原，檔案雜湊與修改前相同）：逾時分支加回「仍是空的、同一個 inode 就 unlink」→ 上面兩支紅（3 則）。
+
+## 2. #700 LOW（5、6、8、9、10）：「判成已在 ⇒ git 排除」的三族反例
+
+三族都是「判成已在而 git 不排除」，`store-source` 寫入前的 `git check-ignore` 仍擋（fail-closed），外流路徑只剩手動 `git add`。
+
+- **NUL**（5、6、8）：git 把 `.gitignore` 的一行當 C 字串讀，第一個 NUL 之後不算。`!sources/\0junk` 對 git 是 `!sources/`，判讀卻整行比對、
+  判成碰不到 `sources`。`ruleState` 每一行先在第一個 NUL 截斷（沒有 NUL 時才去緊接換行的 CR），規則行與否定行都是。同一個根因在規則行那一邊
+  是多報（`sources/\0x` git 排除而判成不在，b39 第 5 節記過），這一輪一起消掉。
+- **星號串**（9）：git 的 wildmatch 把連續的 `*` 收成 `**`，`***/sources` 與 `**/sources` 相同、可以是零層；`negationReachesSources` 只剝字面的
+  `**/`。換成 `globCanMatch`（下一節），兩個以上的 `*` 都可以跨 `/`、之後接 `/` 時可以是零層。git 只在 `**` 前面是開頭或 `/` 時這樣算，這裡一律
+  這樣算——只會多算符合，用在否定規則上是多報（`!s**/ources` git 不放回、判成不在，列進保守的一邊）。
+- **只排除內容的規則加 `sources/.gitignore`**（10）：`sources/*` 這類規則不排除 `sources` 這個目錄，git 進得了它、會讀 `sources/.gitignore`，那一份對
+  底下的路徑比根目錄的優先（git 2.55 實測：`sources/.gitignore` 是 `!*` 時 akashic 寫的每一個路徑都不被排除）。判讀不讀那一份：規則只排除內容
+  而 `sources/.gitignore` 在（`lstat`；symlink、目錄也算在，判斷不了也算在）就不算已在——新的 `contentRuleWithNestedGitignore`（`file add` 拒絕、
+  `doctor` 與兩個匯入報 warning）。排除目錄本身時 git 不讀它，不受影響。保守：只有註解的那一份 git 照樣排除，判成不在（多報）。
+
+**宣稱的範圍**（寫在 `store-format.md`、零實例第 87 列、量測文件第 87 列、`mcp-cli-parity` 的 `akashic_doctor` 列、測試的說明）：判成已在 ⇒ git 排除
+**akashic 寫進 `sources/` 的每一個路徑**（`sources/index.jsonl`、兩個十六進位字元的存檔子目錄與裡面的存檔與 `.…incoming-…` 暫存檔）；只說 store
+根目錄的 `.gitignore` 與 `sources/.gitignore`（排除目錄本身時 git 不進 `sources/`；存檔子目錄被放回來時判成不在，所以更深的 `.gitignore` 不必讀）；
+不說 akashic 沒寫的路徑（`sources/.gitkeep`）與已經被追蹤的檔；git 的其他排除來源（`core.excludesFile`、`.git/info/exclude`）只會多排除。
+
+## 3. #700 LOW（2、7、11）、INFO（15、19）：只排除內容的規則之後接任何否定規則都算撤銷
+
+**問題**：`ruleState` 對 `sources/*` 這類內容形規則，把標記之後任何一行非空的否定規則都當成放回來。`sources/*` 加 `!sources/.gitkeep`（保留空目錄的
+慣用寫法）git 排除 akashic 寫的每一個路徑、只放回 `.gitkeep`，`file add` 卻拒絕、`doctor` 與匯入每次都報，處置句「刪掉否定規則或移到區塊之前」
+會讓使用者放棄那個寫法，「把它放了回來」對這種形狀為假。b37 放行的 store 因此被拒，摘要沒有寫出來。
+
+**修正**：判讀改成看 akashic 寫的路徑。三件事各自記「最後一條符合它的規則是排除」：`sources` 這個目錄本身（目錄形規則排除它，排除了底下全部排除）、
+`sources/index.jsonl`、存檔子目錄（內容形規則排除這兩件；子目錄排除了，裡面的檔就排除）。生效＝目錄本身被排除，或兩件內容都被排除。否定規則
+只撤銷它碰得到的那幾件（`negationReach`）：照 git 的語意，結尾的 `/` 只限目錄、不含 `/` 的比最後一段名字、含 `/` 的錨定比整條路徑；比對是
+`globCanMatch`——git 的 wildmatch（`WM_PATHNAME`、ASCII 不分大小寫）對「這段文字的某一個實例」的位元集合模擬，存檔子目錄的兩個字元是十六個字元之一，
+整行只走一遍（`[…]` 字元類照舊當成都碰得到）。子目錄被放回來時不算生效，即使 `sources/**` 仍排除裡面的檔——git 會進那個子目錄、讀它的 `.gitignore`。
+`negationReachesSources` 與 `globMatches` 由它取代。
+
+保守（判成不在而 git 可能排除）的形狀現在是：規則寫在標記之前、`[…]` 字元類、`core.ignorecase`（區分大小寫的 repo）、不在開頭也不在 `/` 之後的 `**`、
+否定之後以別種寫法重新排除（`/sources`、`!**/*/`、`*`——INFO 15；目錄形區塊之後接 `*`、`!*/`、`!*.md` 那一種〔LOW 7 的 b〕git 放回了存檔子目錄，
+照新的範圍判成不在是對的）、只排除內容而 `sources/.gitignore` 只有註解。
+
+**訊息**（INFO 19、20）：`ruleNegatedLater` 的原因說出碰得到哪幾個路徑、只碰得到別的檔的否定規則不算、判讀在哪裡保守；處置改成「store 在 git 工作樹裡時
+可用 `git check-ignore -v sources/index.jsonl sources/00/` 看——少了哪一個就是區塊之後的否定規則把它放了回來：刪掉那一行或把它移到區塊之前；兩個都列出、
+這裡仍判成不生效時是判讀保守。兩種情形都可以在檔尾補一行頂格的 `sources/`」。首句改成「.gitignore 的 sources 排除區塊之後有否定規則，不能確定它生效」——
+先前首句說「沒有生效的區塊」、處置說「區塊已在」，同一則訊息兩句相反。`import-zotero` 的 `--help` 補「區塊已在、只是被否定規則或 `sources/.gitignore` 擋住時
+doctor 不補，問題還在就照報」（INFO 20：先前說「處置之後跑 doctor 就補上區塊」，對這一格不成立）。
+
+**量測**：Python 鏡射（量測文件第 87 列的腳本，同一個演算法）與 git 2.55、2.54 對 5,500 個隨機 `.gitignore`（區塊前後混入規則行、53 種否定寫法與隨機 glob、
+註解、CRLF、行尾空格；一成帶 `sources/.gitignore`）對照，判成已在而 git 不排除的 **0** 個；八種規則行 × 53 種否定的逐一掃描，多報 12 組，全是 `[…]` 與
+`s**/ources`。Swift 與鏡射對 6,000 個隨機形狀逐一同答（暫時的測試，沒有 commit）。
+
+## 4. #700 LOW（3）：`changedWhileChecking` 沒讀到穩定的內容，卻斷言「沒有生效的區塊」、叫人無條件再貼
+
+`changedWhileChecking` 的兩條來路——先看因 `ELOOP` 反覆重看、從沒讀到內容；或附加的迴圈中檔案一直被別的程序改，而別的程序很可能正在加區塊——都沒有
+穩定的讀取。首句改成「.gitignore 一直在變、沒有讀到穩定的內容，不知道裡面有沒有生效的 sources 排除區塊」，處置改成「重跑；仍不行就自己打開它看，沒有
+區塊才加上下面這段（區塊已在就不用加）」。`headline` 的 switch 拿掉 `default`，逐格歸類（新增一格時編譯器逼人選一類）。
+
+**測試**：`testUnreadAndLockTimedOutDoNotClaimThereIsNoBlock`（只釘 7 種）換成 `testEveryProblemsHeadlineAndRemedyAgreeWithWhatWasRead`：17 種原因全部，
+分成「沒有讀內容／沒有讀到穩定的內容」「讀過、區塊在而不能確定生效」「其餘」三類各自斷言首句與處置，`file add` 的拒絕同一個首句；歸類的 switch
+沒有 `default`，`all` 與 0..<17 做集合比對。
+
+## 5. #700 LOW（4）：`ruleNegatedLater` 在兩個匯入沒有測試
+
+`ServiceTests.testBothImportsWarnWhenALaterNegationUndoesTheBlock`（`akashic_import_wos` 的 `dry_run` 與實跑、`akashic_import_zotero`，回應的
+`gitignoreWarning` 與 `warningLines` 逐字相同、`.gitignore` 不變）與 `ZoteroReportCLITests.testImportWarnsWhenALaterNegationUndoesTheBlock`（CLI
+`import-zotero` 以 0 結束、stderr 開頭就是那則 warning）。
+
+## 6. #700 LOW（1）、INFO（17）：`store-format.md` 的規範段
+
+「讀不懂的 `.gitignore` MUST NOT 被改寫」那一段把兩種條件分開寫（同 b39 改過的三個 `--help`）：**沒有生效的區塊、而**它不是 UTF-8 文字、有其他硬連結、
+沒有寫入權限、有標記沒有規則、規則可能被之後的否定規則放回來、規則只排除內容而 `sources/.gitignore` 在——已有生效的區塊時不論編碼、硬連結、權限都什麼都
+不做；**不論有沒有區塊**：讀不到、symlink、symlink 打不開、不是一般檔、大到 git 不讀、等鎖逾時。同一段的「`sourcesRuleLines` 是封閉列舉」改指
+`sourcesDirectoryRuleLines` 與 `sourcesContentRuleLines`，那份沒有程式讀的聯集拿掉（INFO 17）。
+
+## 7. findings 逐則
+
+| index | 處置 |
+|---|---|
+| 0、18、21（#700） | 第 1 節 |
+| 1（#700） | 第 6 節 |
+| 2、7、11、15、19（#700） | 第 3 節。7 的 b（目錄形區塊之後接 `*`、`!*/`、`!*.md`）：git 放回了存檔子目錄，照新的範圍判成不在是對的；訊息不再斷言「放了回來」，並給出一定有效的處置（檔尾補 `sources/`）。15 的「否定之後以別種寫法重新排除」照舊保守，列進保守的形狀與訊息 |
+| 3（#700） | 第 4 節 |
+| 4（#700） | 第 5 節 |
+| 5、6、8、9、10（#700） | 第 2 節 |
+| 12（#692，INFO） | 已修：web-access.md 的「CLI 的契約每改一次，探測就多一條真呼叫」限縮成「`url`、`origin`、`check` 這三個 `web-read` 子命令的契約每改一次」，並寫明 `web-read landing`（b34、b35 改過）沒有探測 |
+| 13（#692，INFO） | 已修：b39 changelog 第 2 節「再比對輸出文字要依賴語系」劃線更正——兩條路徑都印 ASCII 的 `READ-PAUSE`、以 2 結束，`grep -F` 與語系無關；不分的理由是兩條路徑同樣停下、都不給 `READ-OK`、不寫出文字 |
+| 14、16、22 的 1（#700，INFO） | 已修文件：b39 changelog 第 4 節 19 列與 plugin/CHANGELOG 那一段補更正——59,173 是那一批的 base，整合之後的 main（`04131a49`）以真 binary 重量是 **59,171**（同一批 #564 的 −2），餘裕約 829。#700 的 `### Blocking` 那一句的數字要由主 session 改 |
+| 17（#700，INFO） | 第 6 節 |
+| 20（#700，INFO） | 第 3 節（首句、`import-zotero` 的 `--help`） |
+| 22 的 2、3（INFO） | 不在這裡：issue 本文的日期與歸屬說明是 GitHub 上的事，交主 session |
+| 23（INFO） | 記錄，沒有缺陷 |
+
+## 8. 同一個判斷的其他路徑（逐一查過）
+
+- 判讀只有 `judgeSourcesIgnore`／`ruleState` 一份：先看（`inspectSourcesIgnoreOnce`）與鎖內重看（`appendSourcesIgnoreUnderLock`）都呼叫它，兩處都在判讀之前
+  問一次 `sources/.gitignore`、都接上新的一格。`file add`（`.refuse`）、`doctor`、CLI `import-zotero`、MCP 兩個匯入（`.report`，含 `dry_run`）都經 `ensureLayout`。
+- 首句的兩個出口（`warningLines`、`StoreIOError.sourcesIgnoreNotWritten`）都讀 `headline`。
+- `store-source` 的拒絕訊息（`assertSourcesExcluded`）補一句「規則只排除內容而 sources/ 裡另有 .gitignore 時它不改」；它自己以 `git check-ignore` 驗，判讀不受影響。
+- 量測文件第 87 列的 Python 腳本是同一個判斷的第二份：照同一個演算法改寫（NUL、三件事、位元集合的 wildmatch、`sources/.gitignore`），與第 3 節的鏡射逐字同一份邏輯。
+  live registry 重量：`main 913 file utf8 block writable`（不變）。
+- 等鎖逾時：`lock(_:_:)` 只有一份；`unlink` 只剩持著 `LOCK_EX` 的寫入失敗那一處。repo 裡另外兩處 `flock`（`S2Throttle`、`FulltextAttemptLedger`）不刪檔，不在這一輪。
+- 三個 CLI 說明（`file add`、`doctor`、`import-zotero`）補「規則只排除內容而 sources/ 裡另有 .gitignore」；`file add` 補「拿不到這一次新建的 .gitignore 的鎖——那時新建的空檔留著」。
+  MCP 說明（`Server.swift`）沒有動。
+
+## 9. 測試與負控
+
+- `GitignorePreservationCLITests`：`testThePresentJudgementAgreesWithGitCheckIgnore` 改成對照 akashic 寫的路徑（`index.jsonl`、四個存檔子目錄 `00`、`ab`、`c3`、`f9`
+  與每個子目錄裡的存檔與暫存檔），規則行 16 種（加 NUL 兩種與 `sources/*`）、否定 61 種、`sources/.gitignore` 3 種是若且唯若，保守的 7 種單向；
+  `testANegationAfterTheRuleIsJudgedTheWayGitReadsIt` 同一份語料與 `globCanMatch` 的幾個邊界；`testRuleLinesAreCutTheWayGitCutsThem` 加 NUL；真 binary 的
+  `testAGitkeepExceptionAfterAContentRuleIsNotRefused`、`testANestedGitignoreUnderAContentRuleIsNotTrusted`；`testDoctorAndFileAddReportARuleThatALaterNegationUndoes`
+  加「首句不說沒有生效的」；help 的測試加兩種新條件。第 1、4、5 節的測試見各節。
+- 負控（每一則反向編輯還原，檔案雜湊與修改前相同）：
+  1. 逾時分支加回 unlink → 2 支、3 則紅（第 1 節）；
+  2. 拿掉 NUL 截斷 → 3 支、12 則紅；
+  3. `**` 只認恰好兩個 `*` → 2 支、8 則紅；
+  4. 內容形之後任何否定都撤銷 `index.jsonl`（b39 的行為）→ 3 支、20 則紅（含真 binary 的 `.gitkeep`）；
+  5. 判讀不看 `sources/.gitignore` → 3 支、10 則紅；
+  6. `changedWhileChecking` 的處置改回無條件再貼 → 1 支、2 則紅；
+  7. 先看把 `ruleNegatedLater` 當成已在 → 兩個匯入的測試 2 支、3 則紅。
+
+## 10. 給使用者
+
+1. **行為改變（放寬）**：`.gitignore` 的區塊是 `sources/*` 這類只排除內容的寫法、之後接 `!sources/.gitkeep` 之類只碰得到別的檔的否定規則時，`file add` 自此照常註冊、
+   `doctor` 與匯入不再報（b39 起拒絕／報）。
+2. **行為改變（收緊，先前放行）**：區塊只排除內容而 `sources/` 裡另有 `.gitignore` 時，`file add` 拒絕、`doctor` 與兩個匯入報 warning（git 會讀那一份，它比根目錄的優先）；
+   `!sources/` 後面接 NUL、`!***/sources` 這類否定規則也報。排除目錄本身的 `sources/`（程式寫的區塊、live registry 的那一個）不受影響。這一項與 symlink 那一項同型
+   （先前放行、現在拒絕），要不要列進 #700 的使用者驗收項，交主 session。
+3. 這一次新建的 `.gitignore` 拿不到鎖時，空檔留著（先前刪掉），訊息說出它留著。
+4. `tools/list`：59,171 → 59,171 bytes（±0）。
+
+仍待使用者裁決（沒有動）：#700 的 MCP `akashic_import_wos` `dry_run` 照建佈局與區塊、symlink 的 `.gitignore` 一律拒絕／報、兩個匯入的 MCP 說明要不要為
+`gitignoreWarning` 加字；#692 的 `www.google.com` 整個主機當驗證服務。
+
+---
+
+# 2026-10-19 量測守衛 b41：量測可用的清單移出建 index 的命令、行的上限先於 fence、讀不到的檔與沒收尾的 fence 具名、期限涵蓋 stdout 的讀取（#711）
+
+b40 verify（#711 的第七輪；檔 `b40Z3-findings.json`，0 起算列號）的 findings。「評審第 N 列」是那份報告的列號；其餘的「第 N 列」指
+`docs/rulings/zero-instance-guards.md` 的列。這一輪是收斂模式：能刪掉或收窄的宣稱就不新增分支或句子，無法避免的新分支各補一格負控。
+
+## #711：量測可用的清單收了會寫東西的命令（評審第 2、4、6 列，MEDIUM；第 14 列，LOW）
+
+`selfProofMeasurementCommands` 的判準是「只讀、只印」，b39 收了 24 格。在 `AKASHIC_HOME` 指向暫存目錄的 scratch store 上（一筆 work、
+一筆 venue、一個 library）刪掉 `<store>/.akashic/index-*.sqlite`，逐一跑清單裡與 store 有關的 16 個命令、比對前後的檔案清單：
+
+| 命令 | 跑完之後 |
+|---|---|
+| `query`、`graph`、`person`、`get-entry`、`venue`、`venues` | 建出 index 檔（`graph` 另有 `--output`，寫任意檔） |
+| `validate`、`people`、`divergences`、`view list`、`view show`、`library list`、`library check`、`file list`、`literal-census`、`scan-yaml-profile` | 沒有檔案變動 |
+
+評審量到的是 `query`、`graph`、`venues`（第 2 列）與 `person`、`get-entry`（第 14 列）；`venue` 對不存在的 key 先報錯、不建 index，
+對存在的 venue 會建，所以也在裡面。六個都移出清單（24 → 18 格），清單的 doc、守衛的訊息與規則檔的條文補上「建 index 檔」。
+清單外的 `.readOnly` 命令帶不帶 `--library` 都紅（b39 的語意不變），放行仍由人加。沒有新的判讀選項名的分支：`graph --output` 紅，
+是因為 `graph` 不在清單裡。
+
+現有 44 條量測只用 `validate`、`doctor`、`enrich`、`add-venue`，沒有新的紅。
+
+## #711：第 99 列的量測在 #736 整合後的樹上重量（評審第 3、7 列，MEDIUM；第 12 列，LOW）
+
+| 量測 | 記錄的（b39，#736 之前的佈局） | 2026-10-19 重量 |
+|---|---|---|
+| 規則檔／裁決史檔／量測文件 | 189,733／—／269,050 位元組 | 9,175／187,154／279,103 位元組 |
+| 這三份檔最大的 fence | 152 行、11,803 位元組 | 152 行、11,803 位元組 |
+| 最大的段落 | 20 行、3,989 位元組 | 20 行；位元組最大的是 4,869（量測文件第 832 行那一段） |
+| `measured-numbers-audit` 讀的檔 | 20 份（腳本沒有 `docs/rulings`） | 23 份（五個來源，與守衛相同） |
+| 最大的檔 | `.claude/rules/mcp-cli-parity.md` 281,520 位元組 | `docs/zero-instance-measurements.md` 279,103 位元組 |
+| 最長的一行 | `.claude/rules/mcp-cli-parity.md:162` 55,559 位元組 | `docs/rulings/mcp-cli-parity.md:136` 55,559 位元組 |
+
+- 第 99 列的「離上限多遠」腳本補上 `glob('docs/rulings/*.md')`；照原樣重跑的腳本印的是 27 倍（最長一行 4,868 位元組），補上之後是 2.36 倍
+  （131,072 ÷ 55,559）——這是使用者待裁決的「三道上限的值」那一項的依據，數字本身沒變，變的是它住在哪一行。
+- 檔案大小的腳本原本取 (行數, 位元組) 這個 tuple 的最大，印的位元組是行數最多那一段的，不是最大的位元組；改成兩者各取最大。
+- 「四個來源」改註明是 b39 當時的四個，#736 整合後是五個；第 101 列的「2026-10-09 量測：四個來源」是那天的事實，不動。
+- 「其餘十倍以上」改寫（評審第 9、17 列，LOW）：這支守衛的其餘上限仍在十倍以上，`measured-numbers-audit` 每一行的上限 2.36 倍另寫；
+  `selfProofMaxBlockBytes` 的 doc 補上它也是另一支守衛每一行的上限；「讀同一批檔」改成它讀的是這幾份檔與其餘規則檔（23 份）。
+
+## #711：`measured-numbers-audit` 的行上限先於 fence 的判讀（評審第 0 列，MEDIUM）
+
+b39 的兩個 fence 分支在上限檢查之前就 `continue`：fence 裡超過 128 KiB 的行、超長的 fence 分隔行都不受上限；判準 3 的視窗又經逐行的快取
+讀到超長的行。現在每一行先看長度，超長的記下、具名紅，不判讀（分隔行照樣開合 fence，其餘不看）；視窗跳過超長的行。
+
+## #711：讀不到的檔、沒收尾的 fence 具名紅（評審第 5 列，MEDIUM；第 24 列，LOW）
+
+`readFile` 回 nil（非 UTF-8 的一個位元組就會）時整份檔被略過、照樣綠；fence 到檔尾都沒收尾時，之後的 `實測 N` 都被當成 fence 內。
+兩者現在都具名紅，結尾一行多「N 處沒有判讀」，與 `zero-instance-rows-audit` 一致。評審第 24 列的另一半（四個反引號的外層 fence 裡夾
+三個反引號的內層）沒有改成 rows-audit 的配對規則：奇數個時現在變成「沒收尾」具名紅；偶數個時內層那一段被當成 fence 外、照樣判讀，
+方向是多判讀，不是放行。
+
+## #711：`runGuardProcess` 的期限涵蓋 stdout 的讀取（評審第 1 列，MEDIUM；第 13、20 列，LOW；第 31、36 列，INFO）
+
+讀 stdout 的執行緒改成讀到一塊收一塊，主執行緒等讀取完成也以同一個期限為界：子行程結束了、它開出的背景行程仍握著 pipe 時，等到期限
+（已終止的再等一秒）就帶著已收到的輸出回來，rc 124、stderr 具名。逾時的執行不記成如預期（`guardInvokeMet`，第 20 列）。
+`GuardPipeReader` 移到 `GuardSpawn` 之後、各有自己的 doc（第 13 列）。沒有改的：期限只接在 `akashic-guards <子命令>` 那一條分支
+（第 36 列），直譯器分支沒有限時的格子；只終止這裡自己起的子行程，背景行程不由它清理。
+
+## #711：LOW 的處置
+
+| 評審 | 處置 |
+|---|---|
+| 第 8、11、18 列（b39 的新分支沒有負控） | 補三格：CR 具名、`.readOnly` 名字抽取漏格與量測可用的命令被改判（一格兩則訊息）；期限的終止由新的後設檢查釘住 |
+| 第 19 列（找「標題宣稱的列數」仍用 `hasPrefix("#")`） | 改成同一個 ATX 判準，第 101 列「同一個判準」從此為真；五個來源的「共 N 處」改前改後都是 3。一格須綠的負控 |
+| 第 21 列（`selfProofNonBinaryVariables` 說取自「全部」） | 收窄成「仍有作用的」，`AKASHIC_REPO`、`AKASHIC_ROOT`、`AKASHIC_STORE` 只出現在 changelog 對已移除變數的敘述裡，不加進清單（放行由人加） |
+| 第 22 列（`.readOnly` 的 enum doc 仍寫「只讀」） | `WriteGateRulings.swift` 的 doc 與 harness 的一句註解改成「不寫 store」 |
+| 第 23 列（散文鏈的行數算到段落的最後一行） | 算到鏈實際接到的那一個邏輯行的最後一個實體行；一格須綠的負控（`x |` 之後接 1,499 行的段落） |
+| 第 10 列（會寫 store 的 `file add` 帶 `--library` 就過） | 規則條文收窄：會寫 store 的命令帶 `--library` 就收，它在 store 以外的副作用不判讀。要判讀得另列一張清單，那是新的分支，不做 |
+| 第 25 列（拼錯的子命令帶 `--library` 就過） | 規則檔「認不出來」那一段補上子命令名。拿完整命令名冊判讀是新的分支，不做 |
+| 第 14 列 | 見第一節 |
+| 第 15 列（守衛把文件裡的控制字元原樣印出） | 不改：要在兩支守衛的每一則訊息加逃脫，是新的功能；威脅模型弱（PR 作者也改得到守衛原始碼） |
+| 第 16 列（標題視窗的成本、輸出放大） | 不改：評審 devil's advocate 量到標題那一路是線性（第 35 列）；輸出量沒有上限是待裁決的「失敗訊息的則數上限」 |
+| 第 9、17 列 | 見第二節 |
+| 第 12 列 | 見第二節 |
+| 第 24 列 | 見「讀不到的檔、沒收尾的 fence」一節 |
+| 第 26 列（issue 寫的棘輪下限 41） | issue 的編輯由主 session 處理（目前是 42） |
+
+## 負控（反向編輯，還原後與修改後的檔逐位元組相同）
+
+一次重編同時破壞九件事（互不干擾）：清單放回 `query`／`graph`／`venues`／`get-entry`；fence 裡與 fence 分隔的超長行不記；視窗讀超長的行；
+讀不到的檔靜默略過；沒收尾的 fence 不記；找宣稱的標題退回 `hasPrefix("#")`；散文鏈的行數退回段落的最後一行；期限不涵蓋讀取；
+`guardInvokeMet` 不看逾時。`audit-guards-mutations` 131/140：五格須紅的格子不紅、兩格須綠的格子變紅、後設檢查的背景行程那一格 20.0 秒才回來、
+rc 0、逾時被記成如預期（另一則「輸出逐字相同」是兩格都沒注入成功的連帶結果）。還原後三份原始碼的 SHA-1 與破壞前相同。
+
+## 數字
+
+- `audit-guards-mutations` 130 → 140：須紅 113 → 120、須綠 13 → 15、後設檢查 4 → 5。
+- 零實例表 103 列，不新增列；第 99、100、101 列的文字補 b41 的處置。棘輪下限 42 不變。
+- tools/list 59,171 位元組，沒有動 `Server.swift`。
+
+## 仍待使用者裁決（本輪不動）
+
+- 棘輪下限要不要搬出它稽核的量測文件。
+- 三道上限的值，含散文鏈與 `measured-numbers-audit` 每一行的上限（2026-10-19：`docs/rulings/mcp-cli-parity.md` 第 136 行 55,559 位元組，
+  餘裕 2.36 倍）；失敗訊息要不要有則數上限。
+- 第 100 列「讀不到 `WriteGateRulings` 時每條 `akashic` 量測都要 `--library`」的歸屬。
+
+---
+
+# 2026-10-19 名字分類修正輪六：帶時間的名字的合併出口、update-person 乾跑的整條前置、organization 刪名字報告的位元組預算（#564）
+
+`changelog/2026-10-15-b39-name-classification-564.md`（修正輪五）之後的 verify（b40 Z1，六席：requirements、logic、security、regression、devil's advocate、Codex）找到 1 個 MEDIUM、11 個 LOW、12 個 INFO。依 findings 檔的 0 起算列號引用。量測於 2026-10-19（+08:00）。這一輪沒有新的使用者裁決；待裁的項目沒有動它們問的行為（見文末）。
+
+## MEDIUM
+
+### 名字段帶時間時，variant 出口照做到第二步才被拒、第一步已寫入（第 0 列，Codex）
+
+Codex 席靜態讀出、沒有重現；這一輪先以真 binary 在 scratch store 重現：倖存者 `kv` 與被併者 `dv` 都有「Alpha J」（對外形，名字段 `start: '1990'`），`dv` 另有一筆手改的 `field: variant`「指定：手改」。`resolve-divergence --dry-run` 拒絕，出口是「在被併者上 --unauthorize 它、--add-variant 它、再 --authorize 它」。照做：`update-venue dv --unauthorize "Alpha J" --judgement …` 成功寫入（`dv` 的 authorized 變空、多一筆撤回），`--add-variant "Alpha J"` 被拒——「variant「Alpha J」帶時間欄位——異寫法沒有生效期間」。對外形已經撤掉了，而工具面沒有任何一步走得回原路。
+
+同判斷的出口逐句看過：variant 欄「不在 variant 卻以指定或確認結尾」有兩句（名字是對外形、名字未標），兩句都要 `--add-variant` 它；未標那一句的第一步就是 `--add-variant`，在帶時間的名字上第一步就被拒（沒有寫入、但同樣走不通）。variant 的撤回只有 `--authorize` 把名字抬出 variant 時會寫——名字進不了 variant，就寫不出 variant 的撤回。所以這一格**沒有工具面的出口**。其餘四句不涉及：「仍在 variant 卻以撤回結尾」的名字在 variant 裡、不可能帶時間；authorized 欄的兩句只用 `--authorize`／`--unauthorize`，對外形可以帶時間；「不在 authorized 卻以指定結尾而它在 variant」的名字同樣在 variant 裡。person 的名字沒有時間欄位。
+
+處置：`ClassificationTailConflict` 多一個 `dated`（venue：名字合併後有帶時間欄位的段，`DateRange.makesTemporalClaim`，看合併後的 `keeper.names`——倖存者的段與併入的段都在裡面）。variant 欄「不在 variant 卻以指定或確認結尾」而 `dated` 時，出口換成一句，在任何一步之前說：工具面沒有出口——variant 不得帶時間、`--add-variant` 收不了它，而 variant 的撤回只在 `--authorize` 把名字抬出 variant 時才寫；不要先 `--unauthorize` 它；只能手改帶來它的被併者的 YAML，在它的 references 末尾為這個名字補一筆 `field: variant`、`judgement: 撤回：理由` 的記錄，commit 之後再合併。照這個手改做（scratch store 與測試各一次），乾跑通過、搬兩筆（指定與補的撤回），合併後倖存者尾端一致、對外形與名字段的時間都在。
+
+選「說只能手改」而不是另一條工具路徑：唯一想得到的工具路徑是先用 `--edit-name-segment` 拿掉時間欄位、照三步做、再補回時間——名字有兩段同名而不相交的沿革時，拿掉時間會讓兩段成為近重複、第一步就被拒；而且它改寫的是與這個矛盾無關的時間資料。
+
+測試（`NameClassificationB41Tests`）：帶時間的對外形——出口說只能手改、不給 `--unauthorize 它、--add-variant 它`，照手改做到合併通過；舊出口的第一步寫入、第二步被拒（釘住為什麼）；帶時間的未標名字——同一句、不給「兩邊都 --add-variant」，`--add-variant` 確實被拒。
+
+### 補回對外形那一步也要附理由（第 14 列，INFO）
+
+三句出口寫「三次都附 --judgement——同書寫系統原本的對外形在 --authorize 那一步被換下，要再 --authorize 補回」，字面讀成只有前三次要附；`--authorize` 一律必附理由，第四步照字面做會被拒。補回也不是每次都要（同書寫系統原本沒有別的對外形時不必）。三句（authorized 欄而名字在 variant、variant 欄未標的「要它不是異寫」、authorized 欄未標）都改成「每一步（或兩次）都附 --judgement；同書寫系統原本有別的對外形時，它在那一步被換下（寫撤回），第四步（或第三步）再 --authorize 它補回（同樣附 --judgement）」。`testTheReplacementStepIsSaidToNeedAJudgementToo`。
+
+## LOW
+
+| 列 | 處置 |
+|---|---|
+| 1 | `docs/rulings/mcp-cli-parity.md` CLI-only 表的 `resolve-divergence` 列補 b39 的重新確認（「一律拒絕」收窄、措辭、`inOtherPartition` 的兩句出口）與這一輪的（帶時間名字的出口、補回附理由）。缺席的理由不變。 |
+| 2、5 | 零實例第 96 列的裁決欄拆成三軸：每個名字的段數與每段的 attested 不新增回應鍵（b34、b37）；名字數那一軸以**新增的**回應鍵 `detailsTruncated`／`detailsListed` 揭露（b39；沿用 venue 移除面一族已有的鍵；它們在不在使用者 2026-10-05「不新增回應鍵」那個裁決的範圍內是 Claude 代裁、待使用者確認）；b41 再加位元組預算。理由欄的「CLI 與 MCP 同一份（不分面）」限定成前兩軸。「各列共通的東西」的第 98 列 bullet 改成收窄後的條件。第 85 列（合併後的保險）補 b39 的「同一個方向」與這一輪的更正，量測文件第 85 列同。 |
+| 3 | 攣生豁免放行之後，合併照搬記錄的規則接——名字仍在 authorized、兩筆攣生都持有「指定 R → 撤回 W」時，倖存者的尾端本身矛盾，`carryCollecting` 的「倖存者已有、而且此刻尾端一致才略過」不成立，較早的「指定 R」被接在撤回之後，倖存者的記錄成為 [指定 R, 撤回 W, 指定 R]、最後一筆從撤回變成指定。**行為不改**（被豁免的攣生該不該停止重搬是待裁項，主 session 列進 Blocking）。說實話的部分：`docs/store-format.md` §3.5 補一段、spec delta 補 Scenario「Twins ending in a withdrawal on a still-authorized name」（它是搬記錄規則既有 SHALL 的直接後果：「此刻一致」不成立就照接）、`two-kinds-of-edits` 合併那一格補記、b39 changelog 的那一句加 b41 補記；`testAVenueTwinRepeatingTheSurvivorsContradictionIsNotRefused` 補三個斷言（搬了「指定 r」、合併後的記錄、最後一筆是指定），`NameClassificationMergeB41Tests.testTwinsEndingInAWithdrawalOnAStillAuthorizedNameRecarryTheEarlierDesignation` 以 store 的乾跑與實跑釘住同一件事（person）。`testIdenticalTwinsHoldingTheSameContradictionMerge` 的註解寫明「什麼都不搬」只對它那一種攣生成立。 |
+| 4、7 | `update-person --fields --dry-run` 改跑 `writePerson` 的**整條**前置。b39 只補了 #631；兩席以真 binary 重現另兩類：9 MiB 的 `note`（從 stdin 給）乾跑回 `wouldChange`、實跑以「寫出後 9437279 位元組，超過這次寫入的上限 8388608」拒絕；format 9 的 store 改一筆有 names 的 person，乾跑回 `wouldChange`、實跑以「含巢狀 names，需要 store format ≥ 10」拒絕。`LibraryStore` 的 person 寫入前置拆成各段——`plannedWrite` 依序跑 store root、內容閘（`assertPersonWritable`：format gate 與 error 級驗證）、`plannedWriteAfterContentGates`（encode 含讀取上限、#631 目的檔）；新的 `preflightWrite(_:contentGate:)` 走同一串，內容閘的擲出交給回呼、之後不再問（實跑也停在第一道），其後的照擲。乾跑：有 error 級驗證錯誤時照舊以 `blockedByValidation` 說（實跑在 `writePerson` 之前就拒）；否則跑前置，內容閘的拒絕在既有兩個鍵（ended、名字分類）都沒有說時以 `blockedByFormatGate`（「real run 會被拒：」＋那一句）回報，encode 的回讀驗證、寫出上限與 #631 照拒、零寫入。全套測試抓到第三類假預覽：`RetrievalWriteShapeR3Tests`／`R4Tests` 的兩支 IPv6 測試對一筆沒有 `openalex` 的 person 乾跑加一筆 `field: openalex` 的 reference，先前乾跑通過，實跑會以 encode 回讀的「記錄沒有 openalex 欄位——reference 指名的欄位必須存在」拒絕；新的乾跑同樣拒絕。那兩支測的是網址形狀，fixture 的 person 補上 `openalex`（註解寫明為什麼），斷言不動。不新增回應鍵。CLI `--dry-run` 的 help 寫出這些；MCP `dry_run` 說明改成「true＝零寫入，實跑會拒的也拒（預設 false）」。`UpdatePersonDryRunPreflightCLITests`（真 binary；`CLITestHarness` 多一個帶 stdin 的 `run`，9 MiB 放不進 argv）。 |
+| 6、11 | organization `remove_names` 的 MCP 報告：列出的 `segments` 另以 compact JSON 計（`jsonBytes`，resolve 候選與 doctor 的 per-record 清單同一把）合計至多 `candidateByteBudget`（48 KiB），放不下的名字照段數那一軸的形不帶 `segments`、同兩個鍵揭露；CLI 照舊全列。b39 只封段數：`displaySafe(max:)` 數輸入 scalar，控制字元逃脫成 `\u{XXXX}`、JSON 再把反斜線加倍——security 席 20 段（source、note 各 300 個 U+0001、attested 20 個各 40 個）一次回 318,939 位元組，devil's advocate 席 40 個名字同形 325,644 位元組；b39 changelog 的「MCP 回應小於 48 KiB」只對它的 fixture 成立（該 changelog 加了更正）。測試：兩個名字各 5 段控制字元——段數放得下、位元組放不下第二個；security 席的形——第一個名字就放不下、`detailsListed: 0`，回應小於 48 KiB（理由是「打錯」）。整份回應另含每個名字的名字、理由與計數，由呼叫端送的名字與理由決定，不在預算裡（第 15 列）。 |
+| 8 | **不改**。devil's advocate 席（第 21 列）以 stdio 實際呼叫：帶 `unauthorize` 時 server 回 isError、訊息說 organization 沒有撤回腿（#557，待裁）並指路 `authorize`；說明裡的「沒有 unauthorize（待裁）」照樣告訴呼叫端它不存在，inputSchema 也沒有這個屬性。被刪的「給了即拒絕」不帶新資訊，加回來要 18 位元組。 |
+| 9 | spec delta 的兩個 SHALL 補上「in the same direction」，與程式（`heldKey`）一致。不加「方向不同不豁免」的 Scenario：那個形狀在載得進來的 store 上到不了（第 10 列）。 |
+| 10 | 「方向不同只發生在倖存者的記錄錨不到 names（手改，載入不驗）」為假——那種記錄在載入時整筆隔離（2026-10-19 真 binary 確認：venue 持一筆 `field: variant`、value 不在它的 names，`akashic validate` 整筆隔離，「名字分類的判定記錄錨定在 names」）。倖存者的記錄都錨定在 names，合併不改倖存者既有名字的分類（venue 只把倖存者沒有的名字標 variant，person 的 authorized 不變），方向就是成員資格、合併前後必然相同，方向那一項在任何載得進來的 store 上不改變結論；同理「倖存者自己的」那一格（`broughtBy == nil`）也到不了。**程式不改**（定義保留）。改說法的地方：`heldTailContradictions` 與 `ClassificationTailConflict` 的 doc comment、store-format §3.5、`two-kinds-of-edits` 合併那一格、零實例第 85 列與量測文件第 85／98 列、Spectra design（修正輪五那一句加更正、新增修正輪六）、b39 changelog 的那一句。測試：`testASurvivorContradictionInTheOtherDirectionDoesNotExempt` 的註解寫明它是記憶體裡的構造，新的 `testTheOtherDirectionShapeDoesNotLoad` 以手寫 YAML 釘住那個形狀載不進來（encode 自己的 canary 就擋下這筆，所以磁碟上只能是手改）。issue Blocking 的第 6 項（「同一個矛盾」讀成同方向對不對）兩種讀法在真實 store 上給出同一個答案——這一點寫進報告，項目本身留給使用者。 |
+
+INFO：
+
+| 列 | 處置 |
+|---|---|
+| 12 | 同第 3 列。 |
+| 13 | `NameClassificationB37Tests` 那一句「記錄讀不出動作的那一格沒有出口，不加」改成說明那個分支 b39 當死碼刪了。 |
+| 14 | 見上（MEDIUM 同節）。 |
+| 15 | 不改程式：理由只進報告、不截是使用者對移除面一族的裁決。文件寫明整份回應不在位元組預算裡（第 6／11 列那一格、store-format、零實例第 96 列與量測文件）。 |
+| 16、19、20、21、23 | 只讀；第 21 列是第 8 列的處置依據。 |
+| 17 | 同第 4、7 列：乾跑對所有欄位都跑同一條前置，CLI help 與 MCP 說明現在說乾跑也會拒。 |
+| 18 | 同第 6、11 列；`testOrganizationRemovalReportStaysWithinTheMCPBudget` 的註解加「只在這個 fixture 下」。 |
+| 22 | 不改行為：豁免區內，合併後倖存者的最後一筆由被併者 key 的字典序決定（拒不拒絕與 key 無關）。是使用者 2026-10-15 收窄裁決與 spec「依 key 順序搬」的直接後果；寫進報告，請主 session 一併列進待裁。 |
+
+## 檢查過的同判斷路徑
+
+- **要 `--add-variant` 的出口**：venue `tailConflictExits` 的六句逐一看過（見 MEDIUM 那一節）；其他提到 `--add-variant` 的出口——合併的分類不同（`wouldLoseFields`，只說「讓兩邊分類一致」）、`bootstrap-venues` 的提示（新的寫法、沒有時間欄位）、`--remove-reference` 對 variant 的拒絕（一般說明）——都不叫人對特定的帶時間名字做 `--add-variant`。刪名字的拒絕（venue `nameSegmentRemovalBlocker`、organization／person `nameRemovalRefusal`）的出口只用 `--authorize`／`--unauthorize`，對外形可以帶時間。person 的名字沒有時間欄位。
+- **乾跑等於實跑**（單檔寫入者）：`update-person --fields`（這次改跑整條前置）、`update-person --remove-name`（這次在乾跑也跑 `preflightWrite`；git 閘與目標 store 確認閘照舊只在實跑，help 寫明）、`update-entry`（本來就跑 `preflightWrite`）、`dismiss-divergence`（乾跑只回報要刪的那一筆，沒有寫入計畫）。`update-venue` 與 `update-organization` 沒有乾跑。
+- **報告位元組由 store 內容決定的移除面**：organization `remove_names`（這次加位元組預算）；venue `edit_name_segment` 與 `remove_reference` 是前 20 項帶明細的項數上限，`VenueReferenceRemoval` 的 doc 明寫 `akashic_venue` 沒有單一輸出預算、25 項約 150 KB 是推估——沒有宣稱位元組上界，這一輪不改（同樣的逃脫放大在那裡也成立，是否也加位元組預算可另案）；person `remove_names` 每個名字只回名字、理由與計數。讀取面全列屬待裁第 3 項。
+- **「方向」與「倖存者自己的」說法**：程式的兩處 doc comment、store-format、兩張規則表、量測文件、Spectra design、b39 changelog，見第 10 列。
+
+## 負控（反向編輯還原，不用 checkout）
+
+五個突變一起套上、一次建置一次跑（`NameClassificationB41Tests`、`NameClassificationMergeB41Tests`、`UpdatePersonDryRunPreflightCLITests`、`NameClassificationMergeB39Tests`、`NameClassificationB39Tests`、`NameClassificationMergeOrderTests`，34 支）：
+
+| # | 突變 | 變紅的測試 |
+|---|---|---|
+| NC1 | 出口不看 `dated`（`c.dated && false`） | `testTheVariantExitForADatedAuthorizedNameSaysOnlyAHandEditWorks`、`testTheVariantExitForADatedUnmarkedNameSaysOnlyAHandEditWorks` |
+| NC2 | authorized 欄未標那一句改回「要再 --authorize 補回」 | `testTheReplacementStepIsSaidToNeedAJudgementToo` |
+| NC3 | update-person 乾跑不跑前置 | `UpdatePersonDryRunPreflightCLITests` 兩支（真 binary）、`testUpdatePersonDryRunRefusesALegacyCopyLikeTheRealRun`（b39 的 #631 那一支——新前置涵蓋它） |
+| NC4 | organization 報告不設位元組預算 | `testOrganizationRemovalSegmentsAreBoundedInBytesOnTheMCPFace`、`testOrganizationRemovalReportWithEscapeHeavySegmentsStaysBounded` |
+| NC5 | `--remove-name` 的乾跑不跑前置 | `testRemoveNamesDryRunRefusesWhatTheRealRunRefuses` |
+
+9 支紅、其餘 25 支照綠（`testTheOldVariantExitWritesStepOneThenFailsStepTwoOnADatedName` 與兩支合併的現況測試釘的是 store 與合併本身，不隨突變變）。以反向編輯還原，`git diff --stat` 與突變前相同。
+
+## 測試與守衛
+
+全套測試（`swift test --build-system native`）：5,257 支、1 支略過（`MigrateProvenanceCLITests.testWriteFailureIsListedAndExitsNonZero`，chflags 在這個檔案系統不生效）、0 失敗（第一次全套抓到上面那兩支 IPv6 測試，修 fixture 之後重跑）。新增測試 11 支（`NameClassificationB41Tests` 7、`NameClassificationMergeB41Tests` 2、`UpdatePersonDryRunPreflightCLITests` 2）。`--build-tests -Xswiftc -warnings-as-errors` 乾淨。`.githooks/run-guards.sh` rc=0。
+
+## `tools/list` 位元組
+
+真 binary（`akashic-mcp` stdio，`tools/list` 回應整行不含換行）：base（04131a49）**59,171**，這一輪 **59,159**，**−12 位元組**。`akashic_update_person` 的 `dry_run` 說明「true＝只回報會改什麼並預演 format gate、零寫入（預設 false）」改成「true＝零寫入，實跑會拒的也拒（預設 false）」（−21）；`akashic_update_organization` 的 `remove_names` 說明「segments 合計至多 20 段」加「、48 KiB」（+9）。`blockedBy*` 的細節寫在 CLI `--dry-run` 的 help。
+
+## 規則表改了哪些列（沒有新增列）
+
+- `docs/rulings/mcp-cli-parity.md`：MCP 表 `akashic_update_person`、`akashic_update_organization` 兩列補 b41 重新確認；CLI-only 表 `resolve-divergence` 列補 b39 與 b41 重新確認。
+- `docs/rulings/two-kinds-of-edits.md`：`resolve-divergence`／攣生合併那一列補 b41 補記。
+- `docs/rulings/zero-instance-guards.md`：第 85、96 列；「各列共通的東西」的第 98 列 bullet。
+
+## 仍待使用者裁決（不在這一輪決定）
+
+issue 的 `### Blocking` 裡的項目，這一輪都沒有動它們問的行為：
+
+1. 附了 `--judgement` 而沒有名字進出 authorized 時整批拒絕：維持，還是改成放行並回報「理由沒有寫進任何記錄」？
+2. issue Expected 3（確認既有的值留記錄）對 person 不再成立：另給 person 一個確認面，還是標成不適用？
+3. 報告的 attested 截在 20 個、以最後一項文字說出省略數、讀取面全列：維持，還是另加回應鍵、或讀取面也截？
+4. `akashic-verify-person`、`akashic-promote-literals` 要不要補一行「保留 authorized」的提醒？
+5. b39 的讀法（「同一個矛盾」＝同方向；「會不會搬」以（分割, 名字）計）對不對。這一輪的發現：方向那一項在載得進來的 store 上不改變任何結論（第 10 列），所以兩種讀法在真實 store 上給出同一個答案。
+6. （主 session 新增）被豁免的攣生該不該停止重搬較早的記錄（第 3／12 列）。現況：會重搬、倖存者的最後一筆可能被翻成指定。
+7. （主 session 新增）`detailsTruncated`／`detailsListed` 在不在使用者 2026-10-05「不新增回應鍵」的範圍內（第 5 列）。
+8. （建議一併列入）豁免區內合併後倖存者的最後一筆由被併者 key 的字典序決定（INFO 第 22 列）。
+
+---
+
+# 2026-10-19 取全文的 b41 修正輪：plugin 殼的版號照 `origin/main` 機械判斷、akashic-discovery 一起管、對話框的文字跨行也偽造不了錯誤行、頁面給的字裡每一個帳密都去掉（#613）
+
+承 `2026-10-15-b39-p2-fixes-613.md`。b39 修正（`8397adf5`）與整合（`04131a49`）的 verify（b40 Z2）對 #613 有 37 則：4 MEDIUM、17 LOW、16 INFO。
+下文的編號是那一份清單的索引（0 起算）。plugin 殼 0.13.4 → **0.13.5**、akashic-discovery 0.2.15 → **0.2.16**（`binary_version` 不動）。
+`akashic fulltext contract` 仍印 6（理由見 LOW 4 那一列）。`tools/list` 59,171 → 59,171 bytes（±0；`Server.swift` 沒有改）。
+
+## 一個要先更正的前提：推上 main 就是發布
+
+b39 的測試訊息、changelog、零實例表第 103 列，以及主 session 的範圍註記，都把「推上 main」與「同步到 marketplace」當成兩件事。本 repo 自己就是
+marketplace（#625）：`.claude-plugin/marketplace.json` 以 `source: ./plugin`、`./plugins/akashic-discovery` 列出兩個 plugin、條目沒有版本欄位，
+使用者 `claude plugin marketplace update` 拉到的就是 GitHub main 上的 `plugin.json`。**沒有另一個「同步」步驟可以延後**——0.13.4 隨 `04131a49`
+（2026-10-18）推上 main 那一刻就已經對外（摘要 `f6dfba69…`）。所以這一輪任何 `plugin/` 的內容改動都要升版，下一個是 0.13.5。
+
+## 同一個判斷的路徑（改之前先列出來）
+
+| 判斷 | 走它的路徑 | 這一輪 |
+|---|---|---|
+| plugin 殼的內容與版號 | `plugin/`（akashic-mcp）、`plugins/akashic-discovery/`（它的 `rules` 是指向 `plugin/rules` 的 symlink）；`pluginRoots()` 是根的唯一來源 | 兩個根都進同一支守衛，symlink 解開。b39 只管 `plugin/` |
+| 版號推上 main 了沒 | b39：讀訊息的人判；只有一個「已發布」的參照——本機的 `refs/remotes/origin/main` | 守衛照 `origin/main` 判；不連網 |
+| 這個判斷在哪裡跑 | b39：XCTest，只在 pre-push 的 `swift test`（`ci.yml` 的 `paths-ignore` 排除 `plugin/**`）| `run-guards.sh` 的一支：pre-push 與 `census-parity.yml`（對 `plugin/**`、`plugins/**`、`.githooks/**` 觸發）都跑 |
+| safari-browser 的 stderr 轉印哪一行、對話框 | `openOwnTab`（`open:`）、讀連結失敗、導航失敗——三處都走 `FulltextFetch.safariFailure` | 三處一起改；其他呼叫 safari-browser 的地方不轉印 stderr（b39 已列） |
+| 頁面給的字印出之前去憑證 | 連結那一段 JS 的回答（`unexpected answer from the link script`）、頁面給的 PDF 連結（`points off-site`）；其餘印網址的地方印的是 Safari 回報的分頁網址（已正規化）、`--landing`（形狀檢查過）、通過同站檢查的連結 | 兩處改走新的 `redactingPageText`；其餘照舊 `plainURL` |
+| 轉印那一行的網址去憑證 | `redactingURLs`（只用在 `safariFailure` 轉印的那一行，與 `redactingPageText` 的最後一步）| 不在 `'` 處結束 |
+
+## MEDIUM
+
+| # | 問題 | 修法 |
+|---|---|---|
+| 0 | 對話框的文字帶著沒逸出的換行時，換行之後以 `Error:` 開頭的那一段（頁面寫的）會比真正的錯誤先被挑中，`relayedSafariLine` 只看挑到的那一行、看不出它屬於對話框 | **stderr 裡任何一處出現 `pageDialogMarkers` 的其中一個，就不挑任何一行，只轉印 `pageDialogLine`**（去掉終端機控制序列之後、行與行接起來比）。對照了 safari-browser 的原始碼：現行版本的 `TerminalText.quotedDialogField` 把七種換行摺成一個空白，所以這個形狀對現行 safari-browser 到不了——這是縱深防禦，不依賴上游的逸出。測試用兩種格式：Codex 的原樣換行，與照 `quotedDialogField` 摺過的實際格式 |
+| 1、2、3 | 版號守衛的出口建立在「marketplace 同步是 push 之後的另一步」；紅了之後升版還是只重記，靠讀訊息的人——那正是 #729 失敗的那個判斷 | `PluginShellVersionTests` 換成 **`akashic-guards plugin-shell-version`**（負對照 `plugin-shell-version-mutations`）。版號表 `.githooks/plugin-shell-versions.txt`：每個根的每個版號送出的殼內容摘要、只增不改、版號依序遞增，最後一列是現在的版號。工作樹的版號要是最後一列、內容摘要要相同。**本機的 `origin/main` 在的時候**，算出它每個根的版號與摘要：表裡要有一模一樣的一列（改記已發布的列＝紅）；工作樹的版號等於 `origin/main` 的版號而內容不同，訊息說只能升版；最後一列還沒推上 main 時，訊息說可以只改那一列的摘要。`origin/main` 不在時只照表判斷、印一行說明，紅了的訊息說升版一定安全。摘要的演算法與 b39 相同，0.13.4 的 `f6dfba69…` 從工作樹與 `origin/main` 兩邊都算得出來。表裡記 `plugin 0.13.4 f6dfba69…`（已發布）與 `plugin 0.13.5 042567f9…`。訊息、註解、b39 changelog（劃掉＋更正）、零實例表第 103 列與它的量測段都改成「推上 main 就是發布」 |
+
+## LOW
+
+| # | 處置 |
+|---|---|
+| 4、9、13、15 | **契約不升，理由寫下來**（INFO 33 的事實：`akashic` CLI 從來沒有發布過——release 只有 `akashic-mcp-v0.12.1`（2026-09-24），assets 只有 `akashic-mcp`、`.mcpb` 與 sha；`fulltext` 子命令 `3c19c3b0` 不是那個 tag 的祖先）。「印 6 而行為是 b37 的」CLI 只會是維護者自己 b37～b39 之間的建置。`FulltextFetch` 的〈契約版本〉段與 SKILL 第 0 步寫明：第一次發布 CLI 時決定要升到 7，還是把「印出的字改了不調」寫成政策（那時要說明 b37 為什麼例外） |
+| 5、10 | **已修**。說明不再說「使用者可以自己跑那個命令看完整訊息」：印出的命令不含網址與 JS（`<the link script>` 使用者拿不到），導航的 `open` 重跑就是對網站多送一次請求（不經帳本、不計次）。改成：命令印出來時不含網址與 JS、不能照著重跑；要知道它說了什麼，看那個分頁，或自己跑 `safari-browser documents --profile "<their profile>"`（safari-browser 的 `documents` 支援 `--profile`，原始碼 `DocumentsCommand.swift`）。有對話框時說明改成「它們可能帶對話框的文字、它自己的錯誤那一行也在其中；使用者在 Safari 看得到它、在那裡關掉它」。SKILL 結束碼 1 那一列同改 |
+| 6、18（INFO 24） | **已修**。akashic-discovery 進同一支守衛：它的 `rules` 是 symlink，解開後以 `plugins/akashic-discovery/rules/<檔>` 計入。0.2.15 設於 `5f7c8073`，之後 `plugin/rules` 改了四次（`854fd5d3`、`e21a76b5`、`7d34e7f7`、`5e8fca64`）而版號沒升——升到 0.2.16。表裡的 0.2.15 記的是它在 `04131a49` 送出的內容（`0217f9da…`，另以一段獨立的 Python 重算過、相同）；同一個版號送出過不只一份內容，表的註解寫明。只動 `plugins/akashic-discovery/.claude-plugin/plugin.json` 的版號 |
+| 7 | **已修**（與 MEDIUM 0 同一處）。對話框的警告之後是別的錯誤（`open` 逾時）時，轉印的是 `pageDialogLine`——對話框這個診斷不再消失；逾時那一行在沒轉印的行裡，說明寫出它在其中 |
+| 8 | **已修**。(a) 字串裡第二個網址、(b) tab 與換行夾在 `://` 裡、(c) 換行在網址之前：連結那一段 JS 的回答與頁面給的連結改走 **`redactingPageText`**——去掉 ASCII tab、LF、CR（WHATWG 讀網址時也去掉它們），special scheme（`http`、`https`、`ws`、`wss`、`ftp`、`file`）不看斜線的個數與方向、兩個以上斜線或反斜線起頭的寫法，都去掉 authority 裡最後一個 `@` 之前的部分，再讓每一個網址過 `plainURL`。finding 建議的「改呼叫 `redactingURLs`」解不了 (b)：`https:/<tab>/u:p@h` 裡沒有連續的 `://`，那個正規表示式比不到。(c) 的代價：夾在字之間的換行跟著消失，`GET<LF>https://u:p@h/x` 印成 `gethttps://h/x`（帳密去掉了，字變了）——寫在 `redactingPageText` 與 `plainURL` 的說明裡。`plainURL` 自己的 (b) 也修了：沒有 authority 的那一支先前在原樣的字上找 `://`，現在與 `URLSplit` 一樣先去掉 tab 與換行；`plainURL` 的說明寫明它只對一個網址負責 |
+| 11 | 同 MEDIUM 1–3：守衛照 `origin/main` 分辨「已推上 main」；b39 changelog 裡「0.13.4 還沒推上 main，重記摘要即可」那一句劃掉、寫明它在 `04131a49` 推上之後為假 |
+| 12 | **已修**。`redactingURLs` 的網址不再在 `'` 處結束（WHATWG 不把帳密與路徑裡的 `'` 編碼）：`https://u:SEC'RET@h.example/x?sig=1` 先前只比到 `https://u:SEC`。只在空白、`"`、`<`、`>` 結束——它們在 WHATWG 的路徑、查詢、片段裡都被編碼。代價：網址後面緊接的 `'` 算進網址，在查詢裡時跟著查詢一起去掉 |
+| 14 | 讀過。對話框的兩個記號改成「任何地方出現」而不是「挑到的那一行的開頭」，包在別的前綴裡（`Error: Failed: …`、daemon 模式的 `daemon remote error [code]: …`）與改了大小寫的錯誤那一句也算；`BLOCKING DIALOG` 大小寫要相同（safari-browser 探測不到對話框時印的是小寫的 `a blocking dialog would go unnoticed`，那不是有對話框，有測試釘住）。`JavaScript error:` 的訊息照轉印（INFO 25 的取捨不變，寫明是邊界）；`unexpected answer` 與 `points off-site` 兩條改走 `redactingPageText`（第 8 則） |
+| 16 | **已修**（讓它在 CI 跑）。守衛是 `run-guards.sh` 的一支，`census-parity.yml` 對 `plugin/**`、`plugins/**`、`.githooks/**` 觸發並跑 `run-guards.sh`；`trigger-coverage` 逐對無缺口。第 103 列的誠實邊界寫明 CI 的帳務目前擱置、`--no-verify` 的 push 仍沒有東西攔 |
+| 17、20 | 給主 session（issue 本文的 Commits 與 `### Blocking`）；repo 裡不動 |
+| 19 | **已修**。三處把「IdP 服務名在任何一個標籤都算」歸給使用者 2026-10-05 第 4 則的地方改正：`docs/zero-instance-measurements.md` 第 84 列 (q)、`plugin/CHANGELOG.md` 的 b34 段、`FulltextB34Tests` 的 doc comment。規則本身待使用者裁決（`### Blocking` 最後一項），不動 |
+
+## INFO
+
+- 36 **已修**（與 MEDIUM 0 同一處）：stderr 的每一行先去掉終端機的控制序列（`withoutTerminalEscapes`：CSI、OSC、其餘 `ESC` 加一個字元、C1 的 CSI）。`ESC[1;33m⚠ BLOCKING DIALOG …` 先前的去前綴比法停在序列裡的 `m`；`ESC[1m` 開頭的真正錯誤行先前不以 `Error:` 開頭、被略過。現行 safari-browser 不輸出控制序列。
+- 26 **已修**：`publishers.md` 的「akashic-mcp 0.13.3 起修正」補上之後每一次 skill 改動都要再升版才送得到。
+- 28 **已修**（與 LOW 8 同一處）：`https:u:SECRET@h`、`https:/\u:SECRET@h`、`https:///u:SECRET@h`、`///u:SECRET@h`、`\\u:SECRET@h`、`FOO://bar https://u:SECRET@h` 都在 `redactingPageText` 的測試裡；頁面給的連結那一行先 `plainURL`（整串是一個網址）再 `redactingPageText`。
+- 35 **已寫明**：`tools/list` 整合後是 59,171（b39 三段寫的 59,173 是各分支自己的基線），plugin/CHANGELOG 的 b41 段寫出來；舊段不改。
+- 21、29、34 **未處理**：摘要不看檔案模式（wrapper 失去可執行位元、換成 symlink，摘要不變）、依賴 Foundation 的 `\/` 逸出。改摘要的演算法會讓已發布的 0.13.4 那一列對不上；另加一道「可執行檔與 symlink 的封閉清單」可以不動摘要，留給下一輪。寫進守衛的〈誠實邊界〉。
+- 22、25、30、31：讀過，不改（22 的 doc 措辭與 25 的取捨見 b39；30 (b) 的「上色」由 INFO 36 一起處理）。
+- 23、27、32、33：讀過（23 給主 session；27、32 是提示注入檢查，沒有發現；33 的事實用在 LOW 4 那一列）。
+
+## 仍待使用者裁決（不動）
+
+`### Blocking` 裡的九項，這一輪一項都沒有決定：複合段的四個 IdP 名字、`pdf-shown` 的交叉檢查、「頭三次讀不到」的時間下限、`plainURL` 全剝查詢、兩個標籤的主機、同站 `/login` 頁寫著 CAPTCHA、複合段的收窄作用在別的主機、`/sign-on`、IdP 名字在主機的任何一個標籤都算。
+
+## 負控（反向編輯還原，不用 checkout）
+
+| 負控 | 改壞什麼 | 紅的 |
+|---|---|---|
+| NC-G1 | `plugin-shell-version` 當 `origin/main` 永遠不在 | `plugin-shell-version-mutations` 16/22：已發布的版號送出新內容不再說「只能升版」、改記已發布的列與從表拿掉已發布的列都變綠、落後 main 看不出來 |
+| NC-G2 | 工作樹那一半不解開 symlink | 同上 17/22：基準就紅（工作樹與 `origin/main` 的 discovery 摘要不同）、改 `plugin/rules` 時 discovery 不紅 |
+| NC-0 | 對話框只看挑到的那一行（b39 的判法） | `FulltextB41Tests` 3 支：跨行偽造錯誤行（單元與完整流程）、對話框警告之後的逾時 |
+| NC-36 | 不去掉控制序列 | `FulltextB41Tests` 2 支：控制序列與包裝前綴、帶控制序列的錯誤行 |
+| NC-12 | 網址又在 `'` 處結束 | `testAnApostropheDoesNotEndTheRedaction` |
+| NC-8 | 頁面給的字只過 `plainURL` | `testPageTextLosesEveryCredentialAndQuery`、`testTheLinkScriptsAnswerAndTheOffSiteLinkLoseEveryCredential` |
+
+## 測試與守衛
+
+- 新測試 `FulltextB41Tests`（11 支）；`FulltextB37Tests` 的說明期望值改成新的句子；`FulltextB34Tests` 的 doc comment 改正出處。b39 的 `PluginShellVersionTests` 刪除（由守衛取代）。
+- `GitSpawnHygieneTests` 的 `auditedFiles` 登記 `PluginShellVersion.swift`：守衛與它的負對照 spawn git，環境以前綴剝除 `GIT_*`（`scrubbedGitEnvironment`）；負對照另在 `git init` 之後驗 git dir 在暫存目錄裡。
+- `protected-ratchet`：受保護清單多三條（版號表、守衛、負對照），已 `--accept`。`trigger-coverage` 逐對無缺口；`migrated-guard-control` 記錄 `plugin-shell-version` 由它的負對照讓它紅了 17 次。
+- 全套測試：5,255 支、1 支略過、0 失敗；`run-guards.sh` rc=0；`plugin-shell-version-mutations` 22/22。
+
+## 誠實邊界
+
+- 仍然**沒有對真的 Safari 跑過**（任務約束）。safari-browser 的格式取自它本機的原始碼（`TerminalText.swift`、`BlockingDialogGate.swift`、`Errors.swift`、`DocumentsCommand.swift`）。
+- 有對話框時，真正的錯誤那一行也不轉印；頁面讓對話框的那兩句出現在別的地方（例如分頁標題）時，會誤報成有對話框——方向是少說，不是洩漏。
+- `origin/main` 是本機記得的 remote 狀態，沒 fetch 時落後；落後那一段推上去的版號，守衛當成還沒發布。
+- 同一批別的 b41 分支若也改了 `plugin/`（或 `plugin/rules`），整合之後守衛會紅：0.13.5、0.2.16 都還沒推上 main，照訊息改表最後一列的摘要即可——推上 main 之後就不行了，那時守衛會說只能升版。
+
+---
+
+# 2026-10-19 #709 b40 verify 之後：enrich 的拷貝那一句只說刪掉拷貝之後就能定位的、理由結論在前且回顯截短，validate 對同 citekey 的重複不指 record-divergence，bootstrap 乾跑結尾說出沒列出的筆數
+
+#709 的 b40 verify（Z4，驗 `8f164bba`；21 則 finding，0 起算；六席：requirements、logic、security、regression、devil's advocate、Codex）。本檔逐則寫處置，沒做的寫理由。
+量測於 2026-10-19（+08:00）。`### Blocking` 裡兩項「使用者裁決」（第 3 類無法唯一定位是否也擋、venue／organization 的重複 key 要不要納入）本輪不動。
+
+## MEDIUM 0、LOW 4：拷貝那一句把「刪掉拷貝之後仍無法定位」的 citekey 也算成說明過了
+
+`ambiguousDOIReason` 判斷哪些 citekey 已由拷貝那一句說明，只看命中的記錄（b38 的 `duplicatedInRecords`）。同一個 citekey 另有一筆**不帶這個 DOI**、id 不同的記錄時，
+那個 citekey 在完整的 load 上無法唯一定位，命中裡卻看不出來，理由只說「確認 entities/ 那份是新的之後刪掉 legacy 那份（akashic validate 列出），再跑」。
+logic 席以真 binary 重現兩種形狀：(a) entities/ 的 r1（不帶 DOI）＋它的 legacy 拷貝（帶）＋entities/ 另一筆 id 不同的 r2（帶）；(b) 拷貝那一對都帶 DOI＋
+entities/ 另一筆 id 不同、不帶 DOI 的 r9。照做刪掉拷貝之後，validate 仍報 citekey 重複，重跑被「無法唯一定位……先修好」擋下。
+
+修法：判準改成**刪掉 load 標出的拷貝之後**仍不能唯一定位的 citekey，在完整的 load 上算——`Collection<Entry>.unlocatableCitekeysAfterDeletingShadowedCopies`
+（`DuplicateCitekeys.swift`，定義仍是 `unlocatableCitekeys`，算在拿掉拷貝之後的集合上）。多一步：拷貝的孿生（entities/ 那份）在完整的 load 上自己也帶第 3 類的理由，
+因為 load 判第 3 類時讀的 `entries/<它的 citekey>.yaml` 正是那份拷貝；刪掉拷貝之後它就不在，所以同 id、同 citekey 的拷貝存在時不算它的理由。改名留下的拷貝
+citekey 不同、不擋孿生自己的檔；同一個位置上被隔離的 legacy 檔不是拷貝，它造成的理由照算。拷貝或孿生的 citekey 在這個集合裡時，不算已由拷貝那一句說明：
+理由說「命中裡有 N 個 citekey 無法唯一定位……先修好」，拷貝那一句照樣說、不接「，再跑」。命中裡的重複（b38）是這個判準的特例，那一步併掉了；共用 id 那一句的
+「除非命中裡另有一筆 id 不同的記錄」保留。
+
+`plan` 只在 DOI 命中兩筆以上時算這個集合（`lazy var`）；沒有拷貝時它就是 `unlocatableCitekeys`。
+
+測試（`EnrichReasonExplanationTests`）：`testACopyDoesNotExplainACitekeyThatStaysUnlocatableOnceTheCopyIsDeleted`（兩種形狀；照做刪掉拷貝之後重跑仍被擋，那是舊的「再跑」的後果）、
+`testAPlainCopyPairStillEndsWithRerun`（對照組：只有那一對，照舊以「再跑」收尾；刪掉拷貝之後寫得進去）。修正前前者紅、後者綠。負控兩個：拿掉
+`.subtracting(unlocatableAfterDeletingCopies)`，前者與下一節的第一個形狀紅（9 則失敗）；拿掉孿生理由的清除，對照組紅（4 則失敗）。皆以反向編輯還原。
+
+同判斷的其他路徑（逐一看過）：
+- `LibraryLoad.planBlockers`（三個 bootstrap）：逐筆以 id 判，一對拷貝的兩份不重列、同 citekey 的第三筆照列（`for e in entries where … !pairIDs.contains`），兩種形狀都列得出
+  r2／r9——不必改。它對「孿生的理由來自被隔離的同名 legacy 檔」那一格不另列，但拷貝在、`--apply` 照樣整批拒絕，刪掉拷貝之後下一次乾跑會列出來。
+- `withoutShadowedLegacyCopies`：只決定要不要替孿生補一句理由（寫入面的封鎖），不產生「再跑」的指示。
+- 只命中一筆的那一支：問的是完整的 `unlocatable`，本來就說先修好。
+- `ZoteroEnrichment`：以 citekey 定位、不經 DOI。CLI `enrich` 與 MCP `akashic_enrich` 印同一份 service payload。
+
+## LOW 3：先前沒有測試的分支
+
+- 明細至多列 5 個、其餘「…另 N 個」：`testTheUnlocatableDetailListsFiveAndSummarisesTheRest`（6 個 citekey 各兩筆）。負控：上限改 6，紅（2 則失敗）。
+- 拷貝那一對的 citekey 在拷貝以外的命中裡也重複，以及共用 id 的一組裡有一個 citekey 另有一筆 id 不同的記錄：`testACitekeyWithAnotherProblemBesidesItsCopyOrSharedIDIsStillListed`。
+  負控：拿掉上一節的判準，第一個形狀紅；拿掉共用 id 那一句的「扣掉命中的重複」，第二個形狀紅（1 則失敗）。
+- 第 3 類（只有一份、寫入時會被拒的 legacy 殘留）在多筆命中裡排在 #459 之前：`testACategoryThreeLeftoverAmongSeveralHitsIsFixedBeforeTheTwinPipeline`（前提斷言它在
+  validate 只是 warning）。負控：把 #459 那一句挪到最前，這支與 b39 的 `testEnrichSendsASameCitekeyDuplicateToValidateNotTheTwinPipeline` 紅（4 則失敗）。
+
+這三支在修正之前就綠——它們釘的是既有的行為，負控證明它們會紅。
+
+## LOW 6、7、10、11（與 LOW 2 的前半同一件事）：結論在前、回顯截短
+
+`notFound` 的「「rawDOI」不是合法的 DOI 形狀（…）」與「citekey「…」不在 store 裡」把呼叫端的原字串放在結論之前、不截，原字串約 510 個 scalar 以上時，出口
+`displaySafe(max: 512)` 截掉的是結論（regression 與 devil's advocate 以 5,000 個字元與誤貼進 doi 的 1,620 字元摘要實測；security 席另指出這是一條約 490 scalar 的回顯通道）。
+修法：回顯一律經 `AddOnlyEnrichment.echo`（以 Unicode scalar 截到 `reasonEchoScalarLimit`＝100、接「…」；常數由 `reasonDOIScalarLimit` 改名，歧義那一支的截短改用它），
+句子改成結論在前：「citekey 不在 store 裡：「…」」「不是合法的 DOI 形狀（10.<註冊者>/<後綴>）：「…」」。
+
+同一份計畫裡把未信任字串放在前面的其他句子一起改（逐一看過 `plan`、`policy`、`validate`）：
+- 「沒有記錄帶 DOI「…」」：結論本來就在前，DOI 一樣截短。
+- 只命中一筆而無法唯一定位：「citekey 無法唯一定位（…）——零寫入；先修好（#628／#641）：「…」」（store 的 citekey 長度沒有上限，手改的 YAML 寫得出 300 個字元的 key；`matches` 照舊是完整的 citekey）。
+- `refused`：「issn：ISSN 識別的是期刊不是文章，work 不收；要補請補到它的 venue——「…」」、「pmid：解析不出 PMID 的形狀，不猜——「…」」；`partial`：「isbn：只解析出 N 個，……——「…」」
+  （出口 `displaySafe(max: 300)`）。`ZoteroEnrichment` 共用這一份政策，CLI `enrich-from-zotero` 的拒絕明細同樣改了。
+- 空值的附註：「值為空，略過：「欄位鍵」」。
+- 兩個欄位名的整批拒絕：「欄位名無法表達成合法的 biblatex 欄位鍵：「…」」、「欄位名正規化後與另一個欄位相撞：「…」（正規化為 …）」；超長欄位值的拒絕訊息裡的欄位名截短。
+
+`citekey`、`DOI` 與鍵的**內容**沒有改，只改句子的順序與回顯長度；消毒仍在出口端一次。
+
+測試：`testNotFoundReasonsLeadWithTheConclusionAndClipTheEcho`（四種呼叫端字串，core 與 service 出口兩處）、`testTheSingleHitUnlocatableReasonLeadsWithTheConclusion`、
+`testTheOtherSentencesOfThePlanLeadWithTheConclusion`。修正前三支都紅（例：不合法的 DOI 的理由長 5,039 個 scalar，出口之後只剩回顯）。負控：`echo` 改成不截，這三支與
+b39 的組合符號 DOI 那一支紅（26 則失敗）。
+
+## LOW 1、8：validate 的「DOI 被 N 筆 work 共用」對同 citekey 的重複仍指 record-divergence
+
+b38 修掉 enrich 理由裡的「訊息叫人做的事，程式隨即拒絕」，而 enrich 的新理由指去的下一站 validate 對同一組又說「可用 record-divergence 記下未決的同一性」；照做，
+`record-divergence --candidate j2020alpha:work --candidate j2020alpha:work` 被拒（「重複的候選不構成歧異」）。b39 的「同判斷的其他路徑」沒有列它。
+
+修法（`LibraryStore.crossRecordIssues`）：組裡有重複的 citekey 時，說「其中 citekey「…」不只一筆記錄（validate 另以 error 報 citekey 重複）——record-divergence
+不收同一個 citekey 的兩個候選、以 citekey 定位的寫入面也拒絕它，先修好那個重複」；組裡還有別的 citekey 時，接「修好之後其餘的……」。同一份輸出裡指向
+record-divergence 的另兩則同形，一起改：「標題與年份相同但 DOI 不同」（它的「處置同上」就是 record-divergence）、「Zotero 來源被 N 筆 entry 宣稱」（另說
+`update-entry --remove-zotero-source` 也以 citekey 定位）。三則共用 `repeatedCitekeysNote`。拷貝不在這三則的名單裡（前兩則跳過拷貝，Zotero 那則以 id 去重），
+所以名單裡的重複都是兩筆不同的記錄；沒有重複的組，訊息逐字不變。
+
+測試（真 binary，`CrossRecordDuplicateCitekeyCLITests`）：三則各一支（DOI 那一支先以真 binary 確認 record-divergence 拒收、validate 報 citekey 重複的 error，再加一筆不同 citekey
+的記錄看先修好在前），加一支對照組（citekey 不同的三則照舊指向 record-divergence）。負控：`repeatedCitekeysNote` 恆回 nil（回到修正前），三支紅（8 則失敗）。
+
+## LOW 9、INFO 18：乾跑結尾在附註列不完時
+
+devil's advocate 更正 regression 席：附註被截時有「…另 N」，說「不誠實」言過其實；真正的缺口是使用者最後讀到的那一行沒提 validate，處理完列出的 20 筆之後
+`--apply` 仍被拒。修法照較窄的讀法：附註任一類超過 20 筆時，結尾說「先處理開頭附註列的那幾筆，以及附註沒列出的另 N 份 legacy 拷貝、另 M 筆無法唯一定位的記錄
+（akashic validate 逐筆列出），再加 --apply」；沒有被截時逐字不變。`BootstrapPlanBlockers.dryRunApplyRefused` 由常數改成依計畫算，上限與附註同一個
+`noteListLimit`（20）。測試：`BootstrapPlanBlockersCLITests` 的兩支（22 份拷貝、22 筆無法唯一定位）斷言結尾；期望值以字面寫在測試裡。負控：恆走未截的那一句，兩支紅。
+
+## LOW 5、INFO 12：排序理由對第 3 類不成立
+
+`ambiguousDOIReason` 的 doc 以「前兩類都是 validate 的跨記錄 error，合併在修好之前也被 `assertNoCrossRecordErrors` 擋」說明先修好排在 #459 之前，而第 1 類含
+第 3 類，它在 validate 是 warning。改寫成：citekey 重複與 UUID 重複是 error、由 `assertNoCrossRecordErrors` 擋；第 3 類是 warning、擋它的是寫入當下的 #631 前置
+（load 用同一組判斷，那筆記錄的檔寫不進去）。順序不變；第 3 類要不要讓 bootstrap 的 `--apply` 也擋，是 `### Blocking` 裡待使用者裁決的一項，doc 也寫明。
+上一節的第 3 類排序測試把順序釘住。
+
+## INFO 13、16：tools/list 的量測數字
+
+b39 的 changelog 與 `plugin/CHANGELOG.md` 的 #709 段寫 59,173 → 59,173；那是整合之前 P4 分支上的量測。base（`04131a49`）本輪以真 binary 重量為 59,171 bytes
+（差的 2 bytes 是同一批 #564 修正輪五的 −2），兩處加劃線與更正。`plugin/CHANGELOG.md` 同一批的 #692／#700 與 #613 b39 兩段也寫 59,173，那不是 #709 的段落，本輪不動，留給整合。
+
+## 留給主 session（本輪不開 issue）
+
+- LOW 2、INFO 14：b36 第 26 則（`library add` 對依據不明確的既有成員附「用 library remove 移除」）仍沒有 issue 編號、也不在 `### Blocking`。LOW 2 的另一半（過長的不合法
+  DOI 理由）本輪已修，不必另開。
+- INFO 15、20：issue body 的 Current Status（Last updated 的日期、Commits 清單少了整合 commit）——那是 issue 上的寫入，不在這個分支。
+
+## 仍待使用者裁決（本輪不動）
+
+- 「無法唯一定位」的第 3 類是否也讓 bootstrap 的 `--apply` 拒絕（`### Blocking` 第 1 項）。
+- venue／organization 的重複 key（#669）要不要納入 bootstrap 的拒絕條件（`### Blocking` 第 2 項）。
+
+## INFO（不動）
+
+- 17、19：`ambiguousDOIReason` 的 `unlocatable` 與 `hits` 的隱含契約——devil's advocate 窮舉後沒有可達的違反路徑；本輪多一個參數，唯一呼叫端仍是 `plan`，兩個集合都由
+  同一份 `entries` 算。
+
+## 面
+
+- MCP：`akashic_enrich` 的 `reason`、`refused`、`partial` 文字與拒絕訊息；`akashic_doctor` 的三則跨記錄 warning。鍵、類別與 `matches` 不變；`tools/list` 沒有改（Server.swift 未動）。
+- CLI：`enrich`、`enrich-from-zotero`（拒絕明細）、`validate`／`doctor`（同一份 `crossRecordIssues`）、三個 bootstrap 的乾跑結尾。
+- App：健康總覽讀同一份 `crossRecordIssues`，那三則的文字跟著改；沒有其他改動。
+
+## 驗證
+
+- live store 唯讀：`entries/` 與 `people/` 各 0 個檔——本輪改的拷貝那一格今天沒有實例。
+- 全套測試（`swift test --build-system native`，分離執行）：5,258 個測試、1 個 skip、0 個失敗。
+- `swift build -Xswiftc -warnings-as-errors` 與 `--build-tests`：乾淨。
+- 守衛 `.githooks/run-guards.sh`：rc=0（18 支需要負控的全部都有、無缺口）。
+- `tools/list`（真 binary）：59,171 → 59,171 bytes（±0；base `04131a49` 本輪重量）。
+- 負控 8 個（上面各節），每個都以反向編輯還原、還原後檔案的雜湊與還原前相同。
 
 ---
 
@@ -142,7 +713,9 @@ b34 以來每個 binary 都放行。使用者 2026-10-05 的裁決是「舊 CLI 
 **負控**：探測的判定改成 `true ||` → 新測試紅（3 個替身、6 則）；還原後與修改前的文件逐位元組相同（`cmp`）。
 
 **沒有改**：security 席另指出 `check` 那一條的 2 也是「讀回的文字不能用」的結果、證不到「沒有訊號 → 2」那條路徑本身。探測要的安全性質是「驗證服務上
-不給 `READ-OK`、不寫出文字」，兩條路徑都滿足；再比對輸出文字要依賴語系（中文字的比對），換到的只是分辨兩種同樣停下的路徑，這一輪不加。
+不給 `READ-OK`、不寫出文字」，兩條路徑都滿足；~~再比對輸出文字要依賴語系（中文字的比對），換到的只是分辨兩種同樣停下的路徑~~（b40 verify INFO 13：
+這個理由不成立——兩條路徑都印 ASCII 的 `READ-PAUSE`、以 2 結束，差別只在後面的中文原因句，`grep -F` 逐位元組比對，與語系無關）→ 兩條路徑同樣停下、
+都不給 `READ-OK`、不寫出文字，探測要的性質兩條都滿足，不需要分；這一輪不加。
 
 ## 3. #700 MEDIUM（2）與使用者 2026-10-15 裁決：等鎖的 10 秒上限保留
 
@@ -178,7 +751,7 @@ b34 以來每個 binary 都放行。使用者 2026-10-05 的裁決是「舊 CLI 
 | 7（#700） | 已修：`file add`、`doctor`、`import-zotero` 的說明把兩種條件分開——「沒有生效的區塊而…」（非 UTF-8、硬連結、沒有寫入權限、有標記沒有規則、規則被否定）才不改／拒絕，「不論有沒有區塊」（讀不到、symlink、不是一般檔、大到 git 不讀、等鎖逾時）都不改／拒絕；`file add` 寫明已有生效的區塊時「不論它是什麼編碼、有沒有其他硬連結」都什麼都不做。`testTheHelpSeparatesConditionsThatNeedNoBlockFromUnconditionalOnes` |
 | 14（#700） | 記錄、不改程式：b37 把 `LibraryIndex.rebuild` 的換位改成 `rename(2)`，換位之後 index 檔的模式與 xattr 是新建的那一份（先前 `replaceItemAt` 保留原檔的；regression 席以 scratch 程式量到 `0600` 與備份排除的 xattr 在重建後消失）。index 是衍生層、每次重建都換；手動對它 `chmod 600` 或設備份排除的人要知道這些設定不會留下來。devil's advocate 量到這個改動有因果（沒有它，6 個 `doctor` 同時跑 25 輪舊 binary 4／150 失敗、新的 0／150）。要不要在換位前把原檔的模式帶過去，沒有人裁決過，這一輪不改；沒有開 issue（只讀不寫 GitHub） |
 | 18（#700） | 第 3 節 |
-| 19（#700，INFO） | 不改：兩個匯入的 MCP 說明要不要為 `gitignoreWarning` 加字，待使用者裁決（#700 的 Blocking）。這一輪 `tools/list` 59,173 → 59,173 bytes（±0；`Server.swift` 沒有動） |
+| 19（#700，INFO） | 不改：兩個匯入的 MCP 說明要不要為 `gitignoreWarning` 加字，待使用者裁決（#700 的 Blocking）。這一輪 `tools/list` 59,173 → 59,173 bytes（±0；`Server.swift` 沒有動）。**更正**（b40 verify INFO 14、16、22）：59,173 是這一輪的 base；整合之後的 main（`04131a49`）以真 binary 重量是 **59,171**——同一批的 #564 少了 2 bytes（見 `2026-10-15-b39-name-classification-564.md`），餘裕約 829 而不是 827 |
 | 20（INFO） | 不在這一輪：b36 LOW 23 屬 #705（已 verified），處置交給那張 issue |
 | 21、28（INFO） | 驗證過、沒有缺陷，不動 |
 | 22（INFO） | 已修說明：`lock` 的 doc 與 `store-format.md` 寫明 `EWOULDBLOCK` 以外的錯誤（`ENOTSUP`、`ENOLCK` 之類）一律不鎖、照常往下；行為不變 |
@@ -316,7 +889,7 @@ devil's advocate（INFO 24）認為處置已在清單之前、不構成缺陷；
   那一刻真實 store 被另一個工作線寫入一筆 work（不是測試的 fixture），等 store 靜下來之後重跑。
 - `swift build -Xswiftc -warnings-as-errors` 與 `--build-tests`：乾淨。
 - 守衛 `.githooks/run-guards.sh`：rc=0（18 支需要負控的全部都有、無缺口）。
-- `tools/list`（真 binary）：59,173 → 59,173 bytes（±0）。
+- `tools/list`（真 binary）：~~59,173 → 59,173 bytes~~（±0）。2026-10-19 更正（b40 verify INFO 13、16）：59,173 是 P4 分支上整合之前的量測；整合之後的 main（`04131a49`）以真 binary 量得 59,171 bytes——差的 2 bytes 是同一批 #564 修正輪五的 −2，這一段 ±0 的結論不變。
 
 ---
 
@@ -478,13 +1051,13 @@ ArgumentParser 對前五種的實際行為在掃描副本上逐一跑過（`Unkn
 |---|---|---|
 | 轉印 safari-browser 的 stderr | `openOwnTab`（`open:`）、讀連結失敗、導航失敗 | 三處都走 `FulltextFetch.safariFailure`，回 `SafariFailure`（那一行、說明）；說明另起一行（`fail` 的 `note`），帶失敗的命令。其他呼叫 safari-browser 的地方不轉印 stderr：`docs()`（`documents --json`）只讀 stdout、失敗時當作沒有分頁；`wait` 的結果不看；`WebRead` 不呼叫 safari-browser |
 | 印出的網址的主機段 | `plainURL` 的有 authority 一支與沒有 authority 一支、`redactingURLs`（每一個比對到的網址再過 `plainURL`） | 兩支都走 `printedHostPort`。`siteOrigin`／`origin()` 印的是分頁網址的主機（Safari 回報的網址已正規化，不會有反斜線之後的 `@`）、`linkTargetOrigin` 不收反斜線、`--landing` 的形狀檢查不收反斜線與 `user@`——這三處沒有讀法不一的 authority 可印，不動 |
-| 送出的 plugin 殼內容與版號 | `plugin/.claude-plugin/plugin.json` 的 `version`；`akashic-discovery` 是另一個 plugin（`plugins/akashic-discovery/`，不在本輪範圍） | 0.13.3 → 0.13.4，`PluginShellVersionTests` 把版號送出的內容記成摘要 |
+| 送出的 plugin 殼內容與版號 | `plugin/.claude-plugin/plugin.json` 的 `version`；`akashic-discovery` 是另一個 plugin（`plugins/akashic-discovery/`，不在本輪範圍——b41 更正：它經 symlink 送出 `plugin/rules`，同一個缺陷已有實例，b41 納入同一支守衛並升到 0.2.16，見 `2026-10-19-b41-fulltext-613.md`） | 0.13.3 → 0.13.4，`PluginShellVersionTests` 把版號送出的內容記成摘要 |
 
 ## MEDIUM
 
 | # | 問題 | 修法 |
 |---|---|---|
-| 0 | `1e42ed5d` 改了 `akashic-fetch-fulltext` 的 `SKILL.md`（第 0 步要求契約版本 6、中止條款的路徑規則）與 `akashic-bootstrap` 的 `work-sources.md`，`f2a321e4`（#692、#700）改了 web-access.md，`plugin.json` 都沒升——重演 #729。`plugin/CHANGELOG.md` 把「skill 文字的改動」寫成不升版的理由。快取裡的 SKILL 仍要求契約版本 5，b34 的 CLI 照過第 0 步，而 b34 的 CLI 把 safari-browser 的整段錯誤（含其他 profile 的分頁網址）印出來 | `plugin.json` 的 `version` 0.13.3 → 0.13.4，`binary_version` 0.12.1 不動（先例 `afebc917`、`6f9d960d`）；repo 裡沒有別處寫這個版號（`publishers.md` 的「0.13.3 起修正」說的是 #729 那一次，不動；marketplace 的同步是 push 之後的另一步）。`plugin/CHANGELOG.md` 那兩句改成實話（#613 b37 與 #692／#700 兩段）。新測試 `PluginShellVersionTests`：`plugin/` 底下 git 認得的檔（已追蹤，加上未追蹤而沒被忽略的）除 `CHANGELOG.md`，`plugin.json` 去掉 `version` 再算，摘要記在測試裡；內容改了而摘要沒有重記就紅，訊息印出新的摘要並說升版，或在版號還沒推上 main 時只重記摘要。零實例表第 103 列 |
+| 0 | `1e42ed5d` 改了 `akashic-fetch-fulltext` 的 `SKILL.md`（第 0 步要求契約版本 6、中止條款的路徑規則）與 `akashic-bootstrap` 的 `work-sources.md`，`f2a321e4`（#692、#700）改了 web-access.md，`plugin.json` 都沒升——重演 #729。`plugin/CHANGELOG.md` 把「skill 文字的改動」寫成不升版的理由。快取裡的 SKILL 仍要求契約版本 5，b34 的 CLI 照過第 0 步，而 b34 的 CLI 把 safari-browser 的整段錯誤（含其他 profile 的分頁網址）印出來 | `plugin.json` 的 `version` 0.13.3 → 0.13.4，`binary_version` 0.12.1 不動（先例 `afebc917`、`6f9d960d`）；repo 裡沒有別處寫這個版號（`publishers.md` 的「0.13.3 起修正」說的是 #729 那一次，不動；~~marketplace 的同步是 push 之後的另一步~~——b41 更正：本 repo 自己就是 marketplace（#625），推上 main 就是發布，沒有另一步；0.13.4 隨 `04131a49` 推上 main 就已經對外）。`plugin/CHANGELOG.md` 那兩句改成實話（#613 b37 與 #692／#700 兩段）。新測試 `PluginShellVersionTests`：`plugin/` 底下 git 認得的檔（已追蹤，加上未追蹤而沒被忽略的）除 `CHANGELOG.md`，`plugin.json` 去掉 `version` 再算，摘要記在測試裡；內容改了而摘要沒有重記就紅，訊息印出新的摘要並說升版，或在版號還沒推上 main 時只重記摘要（b41：這一句的判斷由守衛照 `origin/main` 機械做，測試換成 `akashic-guards plugin-shell-version`）。零實例表第 103 列 |
 | 1 | changelog 說要列進 `### Blocking` 的三項待裁決沒進去；SKILL 第 49 行（agent 執行時讀的規格）寫著「一併收、待使用者確認」 | `### Blocking` 由主 session 在 b38 的狀態更新補上（五項）。SKILL 那一句改成只說規則：「後四個是 IdP 服務的名稱（與上面主機規則的 `BotSignals.identityProviderNames` 同一份）」——**清單的七個字一個都沒動**（四個 IdP 名字收不收仍待使用者裁決）。待裁的事改記在 `BotSignals.compoundLoginWords` 的註解（開發者讀的，指向 `### Blocking`）與下面〈IdP 四個名字被否決時要改什麼〉 |
 
 ## LOW
@@ -532,7 +1105,7 @@ ArgumentParser 對前五種的實際行為在掃描副本上逐一跑過（`Unkn
 5. `SKILL.md`〈整批暫停〉：複合段的清單刪那四個字（`testTheSkillsCompoundListsAreTheCodesLists` 逐字對帳）、「後四個是 IdP 服務的名稱」那一句刪掉、
    「代價」的「七個字」改「三個字」並拿掉 `/the-p-value-shibboleth`。
 6. 量測文件第 84 列 (s) 的「七個」、`plugin/CHANGELOG.md` 加一段。
-7. SKILL 改了，`PluginShellVersionTests` 會紅：升 plugin 殼版本並重記摘要（或版號還沒推上 main 時只重記摘要）。
+7. SKILL 改了，~~`PluginShellVersionTests`~~ `akashic-guards plugin-shell-version`（b41 起）會紅：照它的訊息做——版號已推上 main（`origin/main`）就升版、在 `.githooks/plugin-shell-versions.txt` 接一列；還沒推上就改表最後一列的摘要。
 
 裁決為「收」時：`BotSignals.compoundLoginWords` 的註解拿掉「還沒有使用者裁決」，寫上裁決日期。
 
@@ -563,8 +1136,8 @@ relayed) — …`，下一行 ``safari-browser `js --window 5 --tab-in-window 2 
 
 - 仍然**沒有對真的 Safari 跑過**（任務約束）。safari-browser 的訊息格式取自它的原始碼，測試的 fixture 照那裡的字串寫；轉印哪一行靠 ArgumentParser
   的 `Error:` 前綴。
-- `PluginShellVersionTests` 分不出版號推上 main 了沒：紅了之後升版還是只重記摘要，靠讀訊息的人。它也不管 marketplace 的同步。
-- 其他 b39 修正輪若也改了 `plugin/` 底下的檔，整合之後這支會紅——那時 0.13.4 還沒推上 main，重記摘要即可。
+- ~~`PluginShellVersionTests` 分不出版號推上 main 了沒：紅了之後升版還是只重記摘要，靠讀訊息的人。它也不管 marketplace 的同步。~~ → b41 更正：沒有「marketplace 的同步」這一步——本 repo 是 marketplace，推上 main 就是發布。b41 把這支換成 `akashic-guards plugin-shell-version`，「推上 main 了沒」照本機的 `origin/main` 判。
+- ~~其他 b39 修正輪若也改了 `plugin/` 底下的檔，整合之後這支會紅——那時 0.13.4 還沒推上 main，重記摘要即可。~~ → b41 更正：這句在整合那一刻為真，`04131a49` 推上 main 之後就為假——0.13.4 已發布，之後 `plugin/` 的任何內容改動都要升版（b41 升到 0.13.5）。
 
 ---
 
@@ -586,10 +1159,10 @@ b37 的 `doomedTailConflicts` 看的是候選佇列裡被併者自己的記錄�
   1. 那筆被併者**單獨**併進原始倖存者時（`carryCollecting` 的同一條規則，在倖存者 references 的一份拷貝上模擬），真的會把那個（分割, 名字）的記錄接上至少一筆；
   2. 原始倖存者在同一個（分割, 名字）上沒有矛盾。
 - 條件 1 以原始倖存者為準、不看其他被併者先接了什麼。devil's advocate 席的提醒成立：以實際合併時寫下的記錄來判，一筆只有「指定 x」、另一筆「指定 x → 撤回 w」，後者先接時前者的指定被「倖存者已有」略過——換一個 key 拼法就從拒絕變成放行，正是第 98 列要擋的形。
-- 條件 2 與合併後的保險（`classificationTailDelta`）共用一份定義（`heldTailContradictions`）。「同一個矛盾」＝同一個（分割, 名字）、同一個方向（仍在分割卻以撤回結尾，或不在卻以指定／確認結尾）。倖存者的記錄錨定在它的 names 時（記錄錨定 names 是寫入期不變式），合併只加入倖存者沒有的名字、不增加 authorized，那些名字合併前後的分類相同、方向必然相同；方向不同只發生在倖存者的記錄錨不到 names（手改，載入不驗）而被併者把那個名字帶進來、分類變了——那時合併後的矛盾不是倖存者原本那一個。b33 起的保險只比（分割, 名字），那一格會放行；兩道檢查共用定義時一起收緊（零實例、只在手改的 store 上到得了，`testASurvivorContradictionInTheOtherDirectionDoesNotExempt`）。
+- 條件 2 與合併後的保險（`classificationTailDelta`）共用一份定義（`heldTailContradictions`）。「同一個矛盾」＝同一個（分割, 名字）、同一個方向（仍在分割卻以撤回結尾，或不在卻以指定／確認結尾）。倖存者的記錄錨定在它的 names 時（記錄錨定 names 是寫入期不變式），合併只加入倖存者沒有的名字、不增加 authorized，那些名字合併前後的分類相同、方向必然相同；方向不同只發生在倖存者的記錄錨不到 names（~~手改，載入不驗~~ → **b41 更正**：那種記錄載入時整筆隔離，手改的 store 同樣載不進來；方向那一項在任何載得進來的 store 上不改變結論，見 `changelog/2026-10-19-b41-name-classification-564.md`）而被併者把那個名字帶進來、分類變了——那時合併後的矛盾不是倖存者原本那一個。b33 起的保險只比（分割, 名字），那一格會放行；兩道檢查共用定義時一起收緊（零實例、~~只在手改的 store 上到得了~~ 只在記憶體裡建出來的倖存者上到得了，`testASurvivorContradictionInTheOtherDirectionDoesNotExempt`）。
 - 「會不會搬」以（分割, 名字）計：被併者搬了別的名字的記錄、這個名字的一筆都不搬時，它在這個名字上的不一致不進倖存者，不擋。被併者會搬這個名字的某幾筆、而它自己的最後一筆（不一致的那一筆）因為倖存者已有而不搬時，仍拒絕——裁決的字面是「真的會把記錄搬進倖存者」，記錄來自一筆自己不一致的被併者，哪一筆對只有人能判斷。
 - 拒絕訊息：被併者自己的矛盾另一句措辭——「被併的 venue「d」自己的記錄裡，「N」在 authorized 的最後一筆是「撤回」，而它仍在 authorized；它會把這個名字的記錄搬進倖存者，被併者自己不一致就擋，不論合併後的最後一筆是否一致」，不說「合併後」。開頭那句改成兩種矛盾都說，並寫明「倖存者合併前就有同一個矛盾的不擋」對兩種都成立。`ClassificationTailConflict` 多一個 `doomedOwn`。
-- 測試資料恢復成 b34 的原樣（b-doom「撤回：U」），註解寫出為什麼。新增 `NameClassificationMergeB39Tests`：person 攣生持有同一個矛盾（什麼都不搬，乾跑與實跑都通過、倖存者記錄不變）、venue 攣生重複倖存者的矛盾（會搬，條件 2 豁免）、倖存者的矛盾方向不同時不豁免、被併者是倖存者歷史的前綴（條件 1 豁免）、「會不會搬」不隨 key 拼法翻轉、措辭。
+- 測試資料恢復成 b34 的原樣（b-doom「撤回：U」），註解寫出為什麼。新增 `NameClassificationMergeB39Tests`：person 攣生持有同一個矛盾（什麼都不搬，乾跑與實跑都通過、倖存者記錄不變——**b41 補記**：只對單筆指定、名字不在分割的攣生成立；名字仍在分割、歷史以撤回結尾的攣生會重搬較早的指定、倖存者的最後一筆變成指定）、venue 攣生重複倖存者的矛盾（會搬，條件 2 豁免）、倖存者的矛盾方向不同時不豁免、被併者是倖存者歷史的前綴（條件 1 豁免）、「會不會搬」不隨 key 拼法翻轉、措辭。
 - 文件：`docs/store-format.md` §3.5 搬記錄規則那一段、divergence-record spec delta（同一條 Requirement 的兩個 SHALL 不再在攣生與「什麼都不搬」上結論相反；補五個 Scenario）、Spectra design〈修正輪五〉、零實例第 98 列與量測文件、`two-kinds-of-edits` 的合併一格。
 
 ### organization `remove_names` 的報告總量仍無上限（第 2 列；LOW 第 11 列同源）
@@ -600,14 +1173,14 @@ b37 封了每個名字的段數（20）與每段的 attested（20），名字數
 
 為什麼選這個而不是位元組預算：venue 的移除面一族（`edit_name_segment`、`remove_reference`、`add_sources`）都用「前 N 項帶明細、其後只回識別與理由、兩個鍵揭露」，呼叫端已經認得這兩個鍵；位元組預算要另一套揭露。為什麼單位是段不是名字：一個名字最多 20 段，以名字計的 20 項是 400 段（約 0.7 MB，300 字元的 source、note 時），沒有解決問題；以段計，最壞是 20 段的明細（每段 start／end 各 40、attested 20 個、source、note 各 300 字元）加上 200 個名字的名字與理由，後者由呼叫端自己送的量決定。
 
-`NameClassificationB39Tests`：三個名字各 15、10、1 段——MCP 只有第一個帶 `segments`、`detailsListed: 1`，CLI 三個都列；40 個名字各 20 段、每段 300 字元的 source 與 note——MCP 回應小於 48 KiB（`candidateByteBudget`）。
+`NameClassificationB39Tests`：三個名字各 15、10、1 段——MCP 只有第一個帶 `segments`、`detailsListed: 1`，CLI 三個都列；40 個名字各 20 段、每段 300 字元的 source 與 note——MCP 回應小於 48 KiB（`candidateByteBudget`）。**b41 更正**：這只對那個 fixture 成立，段數不是位元組的上界（逃脫放大與 attested：同樣 20 段可達 318,939 位元組）；b41 起列出的 segments 以 compact JSON 另有位元組預算。
 
 ## LOW
 
 | 列 | 處置 |
 |---|---|
 | 3、6、7 | 同第 0、1 列（措辭、測試資料、範圍）。 |
-| 4、8 | `update-person --fields --dry-run` 跑寫入當下的 #631 前置（`personWritePlan`，不寫）：同一筆記錄的 legacy 拷貝（id 相同，b37 那一道「不同 id 共用 key」不擋）先前乾跑回 `wouldChange`、實跑被拒，現在兩者以同一句 #631 拒絕。實跑不另問（`writePerson` 會問，同一個操作稍早寫過時 #705 的訊息更準）。devil's advocate 席（第 19 列）指出這不是 b37 引入的、base 的 binary 同樣如此——照修，因為它是同一條乾跑的真實性，b37 的 changelog 與 help 寫「乾跑同樣拒」只對不同 id 成立。 |
+| 4、8 | （**b41 補記**：這一格只補了 #631；寫出上限 #648 與其餘 format 閘仍是乾跑說會改、實跑被拒，b41 改跑整條前置）`update-person --fields --dry-run` 跑寫入當下的 #631 前置（`personWritePlan`，不寫）：同一筆記錄的 legacy 拷貝（id 相同，b37 那一道「不同 id 共用 key」不擋）先前乾跑回 `wouldChange`、實跑被拒，現在兩者以同一句 #631 拒絕。實跑不另問（`writePerson` 會問，同一個操作稍早寫過時 #705 的訊息更準）。devil's advocate 席（第 19 列）指出這不是 b37 引入的、base 的 binary 同樣如此——照修，因為它是同一條乾跑的真實性，b37 的 changelog 與 help 寫「乾跑同樣拒」只對不同 id 成立。 |
 | 5、13 | venue 合併拒絕的兩句出口補上兩種處境（`ClassificationTailConflict.inOtherPartition`）：variant 欄「不在 variant 卻以指定結尾」而名字是對外形時，`--add-variant` 收不了它，出口改成 `--unauthorize`、`--add-variant`、`--authorize`；authorized 欄「不在 authorized 卻以指定結尾」而名字在 variant 時，`--authorize` 把它抬出 variant，照先前那句做完它不在任何分割、合併改以「分類不同」拒絕，出口最後多一步 `--add-variant` 放回去。兩句都以真的寫入面（`updateVenue`）照做到合併通過（`NameClassificationB39Tests`）。第 13 列的第三點（出口要求寫判定記錄來解除守衛）是使用者 2026-10-15 裁決收窄之後剩下的那一格：被併者真的會搬自己不一致的記錄時才拒，那時補記錄是唯一不靠手改 YAML 的出口。 |
 | 9 | **部分未改**。attested 最後一項是文字這件事沒有寫進 MCP 說明：它的形狀是「仍待使用者裁決」第 3 項（維持、另加回應鍵、或讀取面也截），裁決前寫進 MCP 說明會把一個待裁的形狀寫成契約；`tools/list` 也不能淨增。重複 key 的拒絕是錯誤路徑，訊息自己說出原因與出口，不寫進說明。 |
 | 10、12 | MCP `judgement` 屬性說明改成「fields.names 的理由（進出 authorized 時必填，沒進出則拒收）」，`NameClassificationSchemaTextTests` 釘住第二句本身（先前只釘三個詞各出現一次，兩種讀法都滿足）。 |
