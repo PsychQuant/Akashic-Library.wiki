@@ -3,8 +3,24 @@
 
 - [全部（單頁）](Changelog)
 
+**2026-11**
+
+- [#822：量到的站別做法要寫回 plugin（plugin 殼 0.13.17 → 0.13.18，契約版本不變）](2026-11-20-site-knowledge-rule-822)
+- [#781／#780：取全文預設由 Claude 做，交給人只有封閉清單（plugin 殼 0.13.16 → 0.13.17，契約版本 10 → 11）](2026-11-19-fulltext-ai-default-781)
+- [#772：`fetch` 鎖在開頭選定的視窗（`--window-id`），別的 profile 的視窗開著不再停（plugin 殼維持 0.13.17，契約版本 11 → 12）](2026-11-19-fetch-window-id-772)
+- [#777：取全文的四件待裁事項，使用者 2026-11-11 裁決（plugin 殼 0.13.15 → 0.13.16，契約版本 9 → 10）](2026-11-11-fulltext-login-look-rulings-777)
+- [2026-11-09 `akashic` CLI 過期時，開 session 就說出來（#775）](2026-11-09-cli-stale-check-775)
+- [#613 b49：取全文的十項裁決（2026-11-04；2026-11-09 rebase 到 #768 之後，plugin 殼 0.13.12 → 0.13.13）](2026-11-04-b49-fulltext-613)
+- [2026-11-03～04 `fulltext fetch` 只讀自己開的分頁，而且不再關分頁（#768）](2026-11-03-fulltext-own-tab-768)
+- [2026-11-02 取全文的 b47 修正輪：頁面給的字裡路徑參數的值跨過空白、引號、角括號時照 b43 去掉；`plainURL` 只去網址本身；plugin 殼的版號守衛——撤掉的根不得還有送出的檔、remote 只認名字、印出樹裡名字的守衛共用一個逸出（#613）](2026-11-02-b47-fulltext-613)
+
 **2026-10**
 
+- [2026-10-21／10-24 依作品全文核對一筆 work：作者列替換腿、替換記錄、團體成員名單、`fulltext text`／`compare`、`akashic-verify-work` skill（#742）](2026-10-21-reconcile-work-from-fulltext)
+- [2026-10-20 取全文的 b45 修正輪：被吞掉的 special scheme 之後的帳密、第一個網址沒有 `//` 時的路徑參數、反斜線之後的 `@`；plugin 殼的版號守衛照訊息修好之後要綠——表外改過之後升版、撤掉與改名 plugin 根——與目錄換成 symlink（#613）](2026-10-20-b45-fulltext-613)
+- [2026-10-20 b43：b42 verify 對 #700（否定規則那一格的查法、`file add` 拒絕被 400 字截斷、新建的 `.gitignore` 寫入失敗時以路徑刪）的修正](2026-10-20-b43-sources-ignore-700)
+- [2026-10-20 取全文的 b43 修正輪：頁面給的字的去憑證改成線性、帳密裡的空白與空白之後的查詢也去掉；plugin 殼的版號守衛比被推送的 commit 與推送時遠端的 main、表的只增不改照已發布的表機械地比（#613）](2026-10-20-b43-fulltext-613)
+- [2026-10-20 #709 b42 verify 之後：enrich 的拷貝那一句點名同 id 的每一份拷貝、判準與處置算在同一個集合上，validate 的重複 citekey 結論在前、名單有上限，citekey／person key 重複的 error 帶處置](2026-10-20-b43-enrich-reasons-709)
 - [2026-10-19 b41：b40 verify 對 #700（sources 區塊的判讀、等鎖逾時的空檔）與 #692（web-access.md 的探測說明）的修正](2026-10-19-b41-sources-ignore-700)
 - [2026-10-19 量測守衛 b41：量測可用的清單移出建 index 的命令、行的上限先於 fence、讀不到的檔與沒收尾的 fence 具名、期限涵蓋 stdout 的讀取（#711）](2026-10-19-b41-self-proof-711)
 - [2026-10-19 名字分類修正輪六：帶時間的名字的合併出口、update-person 乾跑的整條前置、organization 刪名字報告的位元組預算（#564）](2026-10-19-b41-name-classification-564)
@@ -65,6 +81,7 @@
 - [2026-10-01 `bootstrap-venues` 建檔不再寫 `authorized`（#563）](2026-10-01-bootstrap-venues-no-authorized)
 - [2026-10-01 #703 R2 verify 之後：放上位址不覆寫、位址上的東西只有一個分類、重複附件跟著最終結果、訊號清暫存](2026-10-01-b23-r2-fixes-703)
 - [2026-10-01 App 的寫入留下 legacy 拷貝時算成功，另以側欄提示列出要清的檔（#708）](2026-10-01-app-legacy-copy-notice)
+
 **2026-09**
 
 - [2026-09-30 import-zotero 的「已覆寫／已拿掉」清單只記寫進去的那一筆（#702）](2026-09-30-zotero-report-after-write)
@@ -192,7 +209,7 @@
 - [三個 hardening 缺口：`--out` 穿透 symlink、全鏈無大小上限、`--library` 解析鏈與 README 分岔（#519，follow-up from #516 verify）](2026-09-08-ndjson-abstracts-hardening)
 - [守衛引用已刪除的檔：四個實例、三種嚴重度（#521，sister bug from #518）](2026-09-08-dangling-guard-inputs)
 - [split-author 的判定持久化到 work 側：拆分記錄、format 16、孤兒 verdict 偵測（#450，Spectra change `split-verdict-historical-reference`）](2026-09-07-split-verdict-historical-reference)
-- [階段 B 摘要存檔的出口：NDJSON → `[Proposal]` 腳本＋148 列實跑（#516）](2026-09-07-ndjson-abstracts-feed)
+- [階段 B 摘要存檔的出口：NDJSON → `\[Proposal\]` 腳本＋148 列實跑（#516）](2026-09-07-ndjson-abstracts-feed)
 - [generic add-only 補值：一份政策、Zotero 版降為 adapter、citekey／DOI 定位（#458，Spectra change `generic-add-only-enrich`）](2026-09-06-generic-add-only-enrich)
 - [venue 的 verdict 數逼近 decode 預算時出聲（#499，裁決：候選 3）](2026-09-04-venue-verdict-budget-warning)
 - [divergence 的 rests-on 必須是 digest——decode 與寫入閘補上 `isValidDigest`（#507）](2026-09-04-judgement-restson-digest-gate)
@@ -206,6 +223,7 @@
 - [venue `variant` 分割的 verify 修正（#422 verify R1）](2026-09-02-venue-variant-verify-fixes)
 - [venue 的 verdict 跟著 citekey 走（#460）](2026-09-01-venue-verdicts-follow-the-citekey)
 - [merge 側 verdict 收攏與排列無關（#461）](2026-09-01-collapse-is-order-insensitive)
+
 **2026-08**
 
 - [venue.paginated 的判定面：「本刊用不用頁碼」從此有格子可判、有證據可查](2026-08-30-venue-pagination-is-judged)
