@@ -3,15 +3,24 @@
 
 - [全部（單頁）](Changelog)
 
+**2026-12**
+
+- [#894：`fetch` 在 Internet Archive 的 item 頁先選帶文字層的 PDF](2026-12-17-archive-org-item-pdf-with-text-894)
+- [#720：`akashic_search` 的 author 篩選也比對已歸戶作者的名字](2026-12-05-author-filter-person-names-720)
+- [#854：條目或檔案是 arXiv 預印本時，查出正式發表的版本](2026-12-04-arxiv-published-version-854)
+
 **2026-11**
 
 - [#822：量到的站別做法要寫回 plugin（plugin 殼 0.13.17 → 0.13.18，契約版本不變）](2026-11-20-site-knowledge-rule-822)
 - [#781／#780：取全文預設由 Claude 做，交給人只有封閉清單（plugin 殼 0.13.16 → 0.13.17，契約版本 10 → 11）](2026-11-19-fulltext-ai-default-781)
 - [#772：`fetch` 鎖在開頭選定的視窗（`--window-id`），別的 profile 的視窗開著不再停（plugin 殼維持 0.13.17，契約版本 11 → 12）](2026-11-19-fetch-window-id-772)
+- [#802：規格 `fulltext-gate-look`、#777 changelog 與 parity 文件的五處措辭](2026-11-16-fulltext-gate-look-wording-802)
+- [#791：SessionStart 檢查的探測暫存檔改放私有目錄、被砍時由計時器收尾、建不出暫存目錄時不怪 CLI](2026-11-16-check-cli-probe-tempdir-791)
 - [#777：取全文的四件待裁事項，使用者 2026-11-11 裁決（plugin 殼 0.13.15 → 0.13.16，契約版本 9 → 10）](2026-11-11-fulltext-login-look-rulings-777)
 - [2026-11-09 `akashic` CLI 過期時，開 session 就說出來（#775）](2026-11-09-cli-stale-check-775)
 - [#613 b49：取全文的十項裁決（2026-11-04；2026-11-09 rebase 到 #768 之後，plugin 殼 0.13.12 → 0.13.13）](2026-11-04-b49-fulltext-613)
 - [2026-11-03～04 `fulltext fetch` 只讀自己開的分頁，而且不再關分頁（#768）](2026-11-03-fulltext-own-tab-768)
+- [2026-11-02 #761 檢視面的 verdict 狀態加 `applied`：已套用的 confirmed 判定不再標成 stale](2026-11-02-verdict-applied-state-761)
 - [2026-11-02 取全文的 b47 修正輪：頁面給的字裡路徑參數的值跨過空白、引號、角括號時照 b43 去掉；`plainURL` 只去網址本身；plugin 殼的版號守衛——撤掉的根不得還有送出的檔、remote 只認名字、印出樹裡名字的守衛共用一個逸出（#613）](2026-11-02-b47-fulltext-613)
 
 **2026-10**
